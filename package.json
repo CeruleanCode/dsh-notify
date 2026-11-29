@@ -13,11 +13,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/having5548/dsh-notify.git"
+    "url": "git+https://github.com/CeruleanCode/dsh-notify.git"
   },
-  "homepage": "https://github.com/having5548/dsh-notify#readme",
+  "homepage": "https://github.com/CeruleanCode/dsh-notify#readme",
   "bugs": {
-    "url": "https://github.com/having5548/dsh-notify/issues"
+    "url": "https://github.com/CeruleanCode/dsh-notify/issues"
   },
   "type": "module",
   "main": "lib/index.js",
