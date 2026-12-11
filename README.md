@@ -4,7 +4,7 @@
 
 **DeepSeek Harness 通用通知插件** — 新会话 / 待审批 / 任务完成 / 任务中断，一个都不错过。
 
-![Version](https://img.shields.io/badge/version-0.6.1-4c7ef3?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.0-4c7ef3?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20macOS-0078d6?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![Runtime](https://img.shields.io/badge/runtime-DSH%20Web%20GUI-ff6b6b?style=flat-square)
@@ -34,7 +34,7 @@
 pnpm pack --pack-destination ..
 
 # 安装到 DSH profile（新版桌面端是 desktop，旧版 Web 是 web）
-dsh plugin --profile desktop add having5548-dsh-notify-0.6.1.tgz
+dsh plugin --profile desktop add having5548-dsh-notify-0.7.0.tgz
 ```
 
 安装完成后**重启 DSH Web GUI** 生效（重启会中断当前会话，请先保存手头任务）。
@@ -51,10 +51,23 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.6.1.tgz
 | --- | --- | --- |
 | 新会话 | 会话列表出现非空会话 / 空白会话发出首条消息（**子代理会话除外**） | `DSH-<项目名>` · 新会话已创建 |
 | 待审批 | `ctx.uiSession.sessionStatus` 里该会话的 `pendingInteraction.kind === 'approval'` | 应用内通知含 批准 / 拒绝 按钮 |
-| 待回答 / 计划审阅 | 同上，`kind` 为 `'question'` / `'plan-review'` | 「查看」按钮，点击回到会话 |
+| 待回答 / 计划审阅 | 同上，`kind` 为 `'question'` / `'plan-review'` | 应用内通知内**直接作答**：列出全部选项 / 自由输入回车提交 / 提交与拒绝按钮（见下节） |
 | 任务完成 | 服务端 `turn/end` reason=`completed`（**子代理会话除外**） | 任务完成 |
 | 任务中断 / 失败 | 服务端 `turn/end` reason=`aborted/error/interrupted` | 任务被中断 / 任务失败 |
 | 后台任务 | `ctx.jobs` 名册里该任务转为 `completed/killed/failed` | 后台任务完成 / 被中断 / 失败 |
+
+## 💬 问题通知内联作答
+
+「待回答 / 计划审阅」不再只是一个跳转入口——通知卡片本身就是作答面板，焦点在 DSH 窗口内时可以直接把问题答完，不必切回会话：
+
+- **选项全量展示**：题目下的选项按原样列出（`(推荐)` 后缀会转成高亮样式而非文字），推荐项默认选中单选的第一条 / 多选的全部推荐项，与官方审批面板的初始状态一致
+- **自由输入**：输入框可自行填写答案，**回车提交**（`Shift+Enter` 换行）；输入法组字过程中的回车会被忽略，不会把半截拼音提交上去
+- **按钮**：底部为 拒绝 / 上一题 / 提交；未作答就点提交会就地提示，不会发出空请求
+- **多题向导**：一个问题包含多题时分步展示（`第 1 / 2 题`），最后一题才提交，两题的答案一起回传
+- **窗口自适应**：卡片宽度随窗口收窄（≤460px 贴边显示），题面过长时选项区内部滚动（上限 `min(46vh, 320px)`），卡片整体高度不超过视口，短窗口（≤520px）自动压掉间距
+- **常驻不被挤掉**：待回答卡片不会因为后续的完成通知而消失，只有你自己答完 / 拒绝后才收起
+- **作答后回执**：提交成功弹一条「已作答：<你的答案>」，失败则显示原因并保留卡片
+- **系统通知只做提醒**：Windows / macOS 通知正文含题目、选项摘要（超过 3 项写「等 N 项」）与「请回到 DSH 窗口作答」，不提供系统级按钮——作答统一在窗口内完成
 
 ## ⚙️ 设置面板
 

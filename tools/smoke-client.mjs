@@ -13,8 +13,16 @@ const source = fs.readFileSync(path.join(here, '..', 'lib', 'client.js'), 'utf8'
 // ---------- React / ReactDOM 桩 ----------
 const captured = { store: null, factory: null, sectionOpts: null, sectionComp: null }
 const React = {
-  createElement(type, props) { return { type, props: props || {} } },
+  // 与真实 React 一致：createElement(type, props, ...children) 里第 3 个及以后的
+  // 参数就是子节点，必须并进 props.children —— 否则 h('div',{...},'文本') 的文本会丢。
+  createElement(type, props, ...children) {
+    const next = Object.assign({}, props || {})
+    if (children.length === 1) next.children = children[0]
+    else if (children.length > 1) next.children = children
+    return { type, props: next }
+  },
   useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
+  useState(init) { return [typeof init === 'function' ? init() : init, () => {}] },
 }
 const ReactDOM = {
   createRoot() {
@@ -295,6 +303,250 @@ assert(snapshot().some((t) => t.toastKey === 'pending:question:1'), '待回答�
 statusMap = new Map()
 emitStatus()
 assert(!snapshot().some((t) => t.toastKey === 'pending:question:1'), '解决后应撤下 Toast')
+
+// 7b) 问题卡片：选项 / 自由输入 / 提交 / 拒绝
+//
+// QuestionCard 是真正的函数组件（内部用 useState）。用一套极小的 hooks 桩
+// 把它渲染成元素树，再按 className 找出输入框与按钮，模拟用户操作，
+// 以此验证提交给 PendingQuestion.answer 的载荷形状与官方 QuestionComposer 一致。
+function mountComponent(fn, props) {
+  const slots = []
+  let index = 0
+  return {
+    render() {
+      const saved = React.useState
+      React.useState = (init) => {
+        const at = index++
+        if (!(at in slots)) slots[at] = typeof init === 'function' ? init() : init
+        return [slots[at], (value) => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }]
+      }
+      try { index = 0; return fn(props) } finally { React.useState = saved }
+    },
+  }
+}
+function walk(node, visit) {
+  if (node === null || node === undefined) return
+  if (typeof node === 'string' || typeof node === 'number') { visit(node); return }
+  if (typeof node !== 'object') return
+  if (Array.isArray(node)) { node.forEach((n) => walk(n, visit)); return }
+  visit(node)
+  const kids = node.props && node.props.children
+  if (kids !== undefined) walk(kids, visit)
+}
+function findAll(root, className) {
+  const out = []
+  walk(root, (n) => {
+    if (typeof n !== 'object' || !n.props) return
+    const cls = n.props.className
+    if (typeof cls === 'string' && cls.split(/\s+/).includes(className)) out.push(n)
+  })
+  return out
+}
+function textOf(node) {
+  let s = ''
+  walk(node, (n) => { if (typeof n === 'string') s += n })
+  return s
+}
+function byText(root, className, re) {
+  return findAll(root, className).find((n) => re.test(textOf(n)))
+}
+
+const qCalls = []
+const q2 = {
+  sessionId: 's2', key: 'question:1', kind: 'question',
+  questions: [{
+    id: 'q1',
+    question: '继续用哪个方案？',
+    header: '选择',
+    options: [
+      { label: '方案A(推荐)', description: '稳妥' },
+      { label: '方案B' },
+    ],
+  }],
+  answer: (a) => { qCalls.push({ type: 'answer', payload: a }); return Promise.resolve() },
+  dismiss: () => { qCalls.push({ type: 'dismiss' }); return Promise.resolve() },
+}
+statusMap = new Map([['s2', { running: true, pendingInteraction: q2, completionUnread: false }]])
+emitStatus()
+const qToast = snapshot().find((t) => t.toastKey === 'pending:question:1')
+assert(qToast, '问题应产生一张卡片')
+assert.equal(qToast.autoDismiss, false, '问题卡片不应自动消失')
+assert.equal(typeof qToast.renderBody, 'function', '问题卡片应自定义渲染')
+
+const cardEl = qToast.renderBody(qToast)
+assert(cardEl && cardEl.props && typeof cardEl.props.onSubmit === 'function', '卡片应带 onSubmit')
+const card = mountComponent(cardEl.type, cardEl.props)
+assert(/继续用哪个方案/.test(textOf(card.render())), '卡片应显示题面')
+
+// 选项标签去掉「(推荐)」后缀，但仍展示「（推荐）」提示
+const optText = textOf(card.render())
+assert(/方案A/.test(optText) && /推荐/.test(optText), '选项应展示推荐项')
+assert(!/方案A\(推荐\)/.test(optText), '展示时应剥掉原始后缀')
+
+// 直接点选项（未改动输入框）→ payload.selected 用**原始标签**
+{
+  qCalls.length = 0
+  let tree = card.render()
+  const optButtons = findAll(tree, 'dshn-q-opt')
+  assert.equal(optButtons.length, 2, '应渲染两个选项')
+  optButtons[1].props.onClick()
+  tree = card.render()
+  const submitBtn = byText(tree, 'dshn-btn', /提交/)
+  assert(submitBtn, '应有提交按钮')
+  submitBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+  const call = qCalls.find((c) => c.type === 'answer')
+  assert(call, '点提交应调用 answer')
+  assert.deepEqual(call.payload.answers[0].selected, ['方案B'], '提交应使用原始选项标签')
+}
+
+// 自由输入 → selected 清空、custom 承载答案
+{
+  qCalls.length = 0
+  let tree = card.render()
+  const input = findAll(tree, 'dshn-q-input')[0]
+  assert(input, '应有自由输入框')
+  input.props.onChange({ target: { value: '我自己写一个方案C' } })
+  tree = card.render()
+  byText(tree, 'dshn-btn', /提交/).props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+  const call = qCalls.find((c) => c.type === 'answer')
+  assert(call, '自由输入也应调用 answer')
+  assert.equal(call.payload.answers[0].custom, '我自己写一个方案C', '自由输入应写入 custom')
+  assert.deepEqual(call.payload.answers[0].selected, [], '自由输入时 selected 应为空')
+  assert.equal(call.payload.answers[0].id, 'q1', '答案应带题目 id')
+}
+
+// 回车提交（并忽略输入法组字中的回车）
+{
+  qCalls.length = 0
+  let tree = card.render()
+  findAll(tree, 'dshn-q-input')[0].props.onChange({ target: { value: '回车提交的答案' } })
+  tree = card.render()
+  let prevented = false
+  findAll(tree, 'dshn-q-input')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: {}, preventDefault: () => { prevented = true } })
+  await new Promise((r) => setTimeout(r, 0))
+  assert(prevented, '回车应阻止默认换行')
+  assert(qCalls.some((c) => c.type === 'answer'), '回车应提交')
+}
+{
+  qCalls.length = 0
+  let tree = card.render()
+  findAll(tree, 'dshn-q-input')[0].props.onChange({ target: { value: '组字中' } })
+  tree = card.render()
+  findAll(tree, 'dshn-q-input')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: true }, preventDefault: () => {} })
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(qCalls.filter((c) => c.type === 'answer').length, 0, '输入法组字中的回车不应提交')
+}
+
+// 拒绝按钮 → interaction.dismiss()
+{
+  qCalls.length = 0
+  const tree = card.render()
+  const rejectBtn = byText(tree, 'dshn-btn', /拒绝/)
+  assert(rejectBtn, '应有拒绝按钮')
+  rejectBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+  assert(qCalls.some((c) => c.type === 'dismiss'), '拒绝应调用 dismiss')
+}
+
+// 7c) 系统通知文本：应包含题目 + 选项摘要
+{
+  nativeCalls.length = 0
+  setFocus(false)
+  statusMap = new Map([['s9', { running: true, pendingInteraction: {
+    sessionId: 's9', key: 'question:9', kind: 'question',
+    questions: [{ id: 'x', question: '要删除哪些文件？', options: [{ label: '旧日志(推荐)' }, { label: '缓存' }] }],
+    answer: () => Promise.resolve(), dismiss: () => Promise.resolve(),
+  }, completionUnread: false }]])
+  listState = Object.assign({}, listState, {
+    ids: listState.ids.concat('s9'),
+    byId: Object.assign({}, listState.byId, { s9: { id: 's9', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+  })
+  emitList()
+  emitStatus()
+  const last = nativeCalls[nativeCalls.length - 1]
+  assert(last, '后台应请求系统原生通知')
+  assert(/要删除哪些文件/.test(last.body), '系统通知应包含题目')
+  assert(/旧日志/.test(last.body) && /缓存/.test(last.body), '系统通知应列出选项')
+  assert(!/\(推荐\)/.test(last.body), '系统通知文本应剥掉推荐后缀')
+  assert(/回到 DSH 窗口|回到窗口/.test(last.body), '系统通知应提示回到窗口作答')
+  setFocus(true)
+  statusMap = new Map()
+  emitStatus()
+}
+
+// 7d) 多题向导：非最后一题是「下一题」，最后一题才提交，两题答案都要带上
+{
+  qCalls.length = 0
+  const multi = {
+    sessionId: 's5', key: 'question:5', kind: 'question',
+    questions: [
+      { id: 'm1', question: '第一问：用哪种数据库？', options: [{ label: 'SQLite' }, { label: 'Postgres' }] },
+      { id: 'm2', question: '第二问：要不要迁移？' },
+    ],
+    answer: (a) => { qCalls.push({ type: 'answer', payload: a }); return Promise.resolve() },
+    dismiss: () => { qCalls.push({ type: 'dismiss' }); return Promise.resolve() },
+  }
+  statusMap = new Map([['s5', { running: true, pendingInteraction: multi, completionUnread: false }]])
+  emitStatus()
+  const mToast = snapshot().find((t) => t.toastKey === 'pending:question:5')
+  assert(mToast, '多题也应产生卡片')
+  const mCard = mountComponent(mToast.renderBody({}).type, mToast.renderBody({}).props)
+
+  let tree = mCard.render()
+  assert(/第 1 \/ 2 题/.test(textOf(tree)), '多题应显示进度')
+  assert(byText(tree, 'dshn-btn', /下一题/), '非最后一题应显示「下一题」')
+  findAll(tree, 'dshn-q-opt')[1].props.onClick()
+  byText(mCard.render(), 'dshn-btn', /下一题/).props.onClick()
+
+  tree = mCard.render()
+  assert(/第 2 \/ 2 题/.test(textOf(tree)), '应进入第二题')
+  assert(byText(tree, 'dshn-btn', /上一题/), '第二题应可回上一题')
+  assert(byText(tree, 'dshn-btn', /提交/), '最后一题应显示「提交」')
+  findAll(tree, 'dshn-q-input')[0].props.onChange({ target: { value: '先不迁移' } })
+  byText(mCard.render(), 'dshn-btn', /提交/).props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+
+  const call = qCalls.find((c) => c.type === 'answer')
+  assert(call, '多题提交应调用 answer')
+  assert.equal(call.payload.answers.length, 2, '两题都要提交')
+  assert.deepEqual(call.payload.answers[0].selected, ['Postgres'], '第一题保留所选项')
+  assert.equal(call.payload.answers[1].custom, '先不迁移', '第二题用自由输入')
+  statusMap = new Map()
+  emitStatus()
+}
+
+// 7e) 没作答就提交 → 就地报错，不发请求
+{
+  qCalls.length = 0
+  statusMap = new Map([['s6', { running: true, pendingInteraction: {
+    sessionId: 's6', key: 'question:6', kind: 'question',
+    questions: [{ id: 'e1', question: '选一个？', options: [{ label: '甲' }, { label: '乙' }] }],
+    answer: (a) => { qCalls.push({ type: 'answer', payload: a }); return Promise.resolve() },
+    dismiss: () => Promise.resolve(),
+  }, completionUnread: false }]])
+  emitStatus()
+  const eToast = snapshot().find((t) => t.toastKey === 'pending:question:6')
+  const eCard = mountComponent(eToast.renderBody({}).type, eToast.renderBody({}).props)
+  // 单选默认可能预选推荐项，这里两个选项都不带推荐后缀 → 初始为空
+  byText(eCard.render(), 'dshn-btn', /提交/).props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(qCalls.filter((c) => c.type === 'answer').length, 0, '未作答不应提交')
+  assert(/请选择一个选项/.test(textOf(eCard.render())), '应就地提示未作答')
+  statusMap = new Map()
+  emitStatus()
+}
+
+// 7f) 常驻卡片不会被普通通知挤掉（store 有堆叠上限，但只裁会自己消失的）
+{
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
+  toastStore.push({ title: 't', body: 'b', autoDismiss: false, toastKey: 'pending:keep' })
+  for (let i = 0; i < 6; i++) toastStore.push({ title: 't' + i, body: 'b', kind: 'info' })
+  assert(snapshot().some((t) => t.toastKey === 'pending:keep'), '常驻卡片不应被普通通知挤掉')
+  assert(snapshot().filter((t) => t.autoDismiss !== false).length <= 4, '普通通知仍应有上限')
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
+}
 
 // 8) 设置：应通过 configForms 取 'dsh-notify' 条目
 const face = captured.sectionOpts.inject()
