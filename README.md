@@ -23,6 +23,7 @@
 | 🎛️ **设置面板**<br>Web UI 设置 → 通知：总开关、通道开关、场景开关 | 📋 **通知日志**<br>记录内容 + 本地时区时间（如 `GMT+8`），最多 100 条 | 🚀 **重启不刷屏**<br>首次加载仅播种基线，历史状态不会重复补通知 |
 | 🤖 **子代理静音**<br>子代理会话不产生「新会话」「任务完成」通知，fan-out 工作流不会刷屏 | 📉 **任务订阅有界**<br>只订阅可能还有任务在跑的会话，不给全部历史会话开流 | ⚖️ **按需降级**<br>可选服务缺失时只关掉对应功能，插件本身永远能加载 |
 | 💬 **QQ 机器人通道**<br>可选、默认关闭；开启后所有通知同时推送到 QQ 群聊 / 私聊 / 频道 | 🔐 **AppSecret 不落页面**<br>AppSecret 标记为 secret 只存本机，客户端不回显也拿不到明文 | 🎯 **任务结束直推**<br>任务完成 / 中断由服务端直接推 QQ，网页关着也能收到 |
+| 🕒 **三通道正文一致**<br>应用内 / 系统原生 / QQ 共用同一份标题与带本地时间戳的正文 | 📝 **QQ 附带 AI 输出**<br>可选项，任务完成时在 QQ 消息末尾附带 AI 最终输出（默认关闭） | |
 
 > 原生通知**只负责提醒**，不做点击回调 / 一键审批 / 带回前台（已移除 wscript + VBS 激活链路，避免被 360 等安全软件误报为木马）。待审批请回到 DSH 界面，在应用内通知或审批面板中处理。
 
@@ -60,6 +61,8 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.8.0.tgz
 
 > 任务完成 / 中断通知不再因为「你正看着这个会话」而被丢弃（0.8.0 修复）：旧版 `turn/end` 带焦点守卫，当前会话在前台时通知会直接消失，表现为「会话明明完成了却没提醒」。现在只要不是子代理会话，`turn/end` 一定会通知。
 
+> **统一通知正文**：所有通知正文统一为「内容 · `YY/MM/DD HH:MM GMT±N`」的短时间戳格式（按本机时区），应用内通知、系统原生通知与 QQ 推送使用同一份标题和正文；任务完成 / 中断通知的标题取自会话标题（如 `DSH-<会话名>`）。长正文按上限截断时优先保留时间戳。
+
 ## 💬 QQ 机器人通知
 
 QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 QQ（与本地应用内 / 系统通知并行，不会互相替代）。实现参考 [microsoft-rewards-docker-main](../microsoft-rewards-docker-main/src/core/notifier.js)：AppID + AppSecret 换取 `access_token`，再调用 QQ OpenAPI 发送纯文本消息。
@@ -68,14 +71,17 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 
 1. 在 [QQ 开放平台](https://q.qq.com/) 创建机器人，拿到 **AppID** 与 **AppSecret**
 2. 打开 **设置 → 通知 → QQ 机器人通知**，勾选「启用 QQ 机器人通知」
-3. 填写 **AppID**、**AppSecret**（保存后输入框自动清空，不会回显）、**接收端类型**（群聊 / 私聊 / 频道）与 **OpenID**
-4. 点「测试 QQ 通知」验证连通性；也可以直接等真实事件触发
+3. 填写 **AppID**、**AppSecret**（失焦即保存，保存后输入框自动清空，不会回显）
+4. 选择 **接收端类型**，然后点 **🔗 自动获取 OpenID**：页面会显示 4 位验证码并连接 QQ 网关；群聊到群里 `@机器人` 发送验证码，私聊直接私聊机器人发送验证码，OpenID 会自动填入并保存（频道不支持自动获取，请直接填写 `channel_id`）
+5. 点「测试 QQ 通知」验证连通性；也可以直接等真实事件触发
 
 ### 实现要点
 
-- 配置字段：`qqEnabled`（默认 `false`）、`qqAppId`、`qqAppSecret`（`.role('secret')`）、`qqOpenIdType`（`group` / `user` / `channel`，默认 `group`）、`qqOpenId`
+- 配置字段：`qqEnabled`（默认 `false`）、`qqAppId`、`qqAppSecret`（`.role('secret')`）、`qqOpenIdType`（`group` / `user` / `channel`，默认 `group`）、`qqOpenId`、`qqIncludeOutput`（默认 `false`，任务完成时在 QQ 消息末尾附带 AI 最终输出）
 - **AppSecret 只保存在服务端配置里**：DSH 的 `redactSecrets` 会在配置跨 wire 时剥离 secret 字段，客户端只负责写配置与触发推送（`POST /dsh-notify/qq`），发送逻辑全在服务端
 - **任务完成 / 中断由服务端直推 QQ**：在 `session/event` 收到 `turn/end` 时直接调用 QQ OpenAPI，不依赖网页端 SSE 是否还连着；客户端对 `turn-end` 不再重复推 QQ，避免一条通知推两次
+- **附带 AI 最终输出（可选）**：打开 `qqIncludeOutput` 后，服务端在 `turn/end` 完成时从会话事件里取最后一条 `assistant/message` 的文本块，拼在 QQ 正文末尾再按 1200 字上限截断；其他通道（应用内 / 系统原生）不受影响
+- **自动获取 OpenID（`POST /dsh-notify/qq/bind`）**：服务端生成 4 位验证码、用 AppID / AppSecret 换 `access_token` 后连接 QQ 官方网关（WebSocket，intents 仅群聊 + 单聊）；收到带当前验证码的 `GROUP_AT_MESSAGE_CREATE` / `GROUP_MESSAGE_CREATE` / `C2C_MESSAGE_CREATE` 事件后取出 `group_openid` / `user_openid` 返回给页面，`GROUP_ADD_ROBOT` / `FRIEND_ADD` 也可直接拿到。60 秒超时、支持取消；非等待中的会话 5 分钟后自动清理
 - **其余通知（新会话 / 待审批 / 待回答 / 后台任务）由客户端触发**：`notify()` 在开启 QQ 后统一 `POST /dsh-notify/qq`，多页面通过 tag 在服务端 800ms 去重
 - **token 缓存**：按 AppID 缓存到过期前 60 秒；401 / token 相关错误会强制刷新一次再重试，额度与权限类错误不重试
 - **入口容错**：依次尝试 `https://api.sgroup.qq.com` 与 `https://api.bot.qq.com`；群聊 / 私聊带 `msg_type: 0`，频道不带；正文上限 1200 字，超长截断并追加「…（内容过长已截断）」
@@ -101,7 +107,9 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 - **总开关**：启用通知（关闭后不再发出任何通知，客户端 + 服务端双重拦截）
 - **通道开关**：应用内通知 / 提示音 / 系统通知（失焦时）。提示音开关同时控制前台（页面内发声）和后台（系统通知发声）
 - **场景开关**：新会话、待审批、待回答·计划审阅、任务完成、任务中断·失败、后台任务
-- **QQ 机器人通知**：启用开关、AppID、AppSecret（密码框、不回显）、接收端类型、OpenID
+- **QQ 机器人通知**：启用开关、AppID、AppSecret（密码框、不回显）、接收端类型（分段按钮）、OpenID（支持 🔗 自动获取）
+- **现代化界面**：卡片式分组 + 胶囊开关（`role=switch`）+ 38px 圆角输入框，贴合 Claude 风格；使用 DSH 语义化 CSS 变量自动适配明暗主题
+- **附带 AI 最终输出**：勾选后任务完成通知在 QQ 消息末尾附带 AI 的输出内容（仅 QQ，默认关闭）
 - **测试按钮**：测试应用内通知、测试系统通知、测试审批通知、测试 QQ 通知
 - **通知日志（已通知）**：内容 + 本地时区时间（如 `2026-08-23 22:45:01 GMT+8`），最多 100 条，可清空
 - 设置通过 DSH 官方设置系统持久化：服务端以模块导出的 `Config` schema 声明，客户端经 `ctx.configForms.describe()` 解析实际命名空间（DSH 0.3.x 桌面端为 `include:dsh-notify`）并绑定表单读写，与 Web UI 其他设置一致

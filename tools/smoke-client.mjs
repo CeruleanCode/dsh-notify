@@ -85,6 +85,8 @@ globalThis.localStorage = {
 const audioPlays = { count: 0 }
 const nativeCalls = []
 const qqCalls = []
+const bindCalls = []
+let bindStatusResponse = { ok: true, state: { bindId: 'bind-1', kind: 'group', status: 'success', verifyCode: '', openid: '', message: '', elapsedSec: 1 } }
 globalThis.Audio = class {
   play() { audioPlays.count += 1; return Promise.resolve() }
 }
@@ -98,6 +100,21 @@ globalThis.fetch = (url, init) => {
     let payload = null
     try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = null }
     nativeCalls.push(payload)
+  }
+  if (String(url).includes('/dsh-notify/qq/bind')) {
+    let payload = {}
+    try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = {} }
+    bindCalls.push(payload)
+    if (payload.action === 'start') {
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, bindId: 'bind-1', verifyCode: '4321', kind: payload.kind || 'group', timeoutSec: 60 }),
+      })
+    }
+    if (payload.action === 'status') {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(bindStatusResponse) })
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, cancelled: true }) })
   }
   if (String(url).includes('/dsh-notify/qq')) {
     let payload = null
@@ -122,7 +139,7 @@ assert.deepEqual(mod.inject, ['sessions', 'slots'], 'inject 只应保留核心�
 const SETTINGS = {
   enabled: true, inApp: true, sound: true, native: true, newSession: true,
   approval: true, question: true, taskComplete: true, taskInterrupted: true, jobs: true,
-  qqEnabled: false, qqAppId: '', qqAppSecret: '', qqOpenIdType: 'group', qqOpenId: '',
+  qqEnabled: false, qqIncludeOutput: false, qqAppId: '', qqAppSecret: '', qqOpenIdType: 'group', qqOpenId: '',
 }
 const NOW = Date.now()
 const HOUR = 3600 * 1000
@@ -293,6 +310,17 @@ assert.equal(snapshot().length, 0, '子代理的 turn/end 不应通知')
 es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: 'proj', reason: 'completed' }) })
 assert(snapshot().some((t) => /任务完成/.test(bodyOf(t))), '普通会话的 turn/end 应通知')
 snapshot().slice().forEach((t) => toastStore.remove(t.id))
+
+// 4b-2) turn/end 标题具体到会话 + 正文带本地时区短时间戳（YY/MM/DD HH:MM GMT±N）
+{
+  const fixedTime = new Date(2026, 11, 27, 17, 10, 0).getTime()
+  es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '会话A', reason: 'completed', time: fixedTime }) })
+  const t = snapshot().find((x) => /任务完成/.test(bodyOf(x)))
+  assert(t, '应产生任务完成通知')
+  assert.equal(t.title, 'DSH-会话A', '标题应具体到会话')
+  assert.match(bodyOf(t), /^任务完成 · 26\/12\/27 17:10 GMT[+-]\d+(:\d{2})?$/, '正文应带 YY/MM/DD HH:MM GMT±N 时间戳')
+  snapshot().slice().forEach((x) => toastStore.remove(x.id))
+}
 
 // 4c) 正在看这个会话时，turn/end 也必须通知（0.8.0 修复：旧焦点守卫会把通知直接丢掉）
 setFocus(true)
@@ -695,6 +723,31 @@ assert.equal(qqCalls.length, 0, 'turn-end 由服务端直推 QQ，客户端不�
 SETTINGS.qqEnabled = false
 snapshot().slice().forEach((t) => toastStore.remove(t.id))
 
+// 8f-2) 三通道内容一致：应用内 / 系统原生 / QQ 使用同一份正文（含本地时间戳）
+{
+  SETTINGS.qqEnabled = true
+  setFocus(false)
+  nativeCalls.length = 0
+  qqCalls.length = 0
+  listState = Object.assign({}, listState, {
+    ids: listState.ids.concat('scons'),
+    byId: Object.assign({}, listState.byId, { scons: { id: 'scons', displayTitle: '一致会话', blank: false, running: true, updatedAt: NOW } }),
+  })
+  emitList()
+  const item = snapshot().find((t) => /新会话已创建/.test(bodyOf(t)))
+  assert(item, '应产生新会话通知')
+  assert.match(bodyOf(item), /GMT[+-]\d+/, '通知正文应带本地时区时间戳')
+  assert.equal(nativeCalls.length, 1, '后台应请求系统原生通知')
+  assert.equal(qqCalls.length, 1, '开启 QQ 通道应推送一次')
+  assert.equal(nativeCalls[0].title, item.title, '系统原生通知标题应与应用内一致')
+  assert.equal(nativeCalls[0].body, bodyOf(item), '系统原生通知正文应与应用内一致')
+  assert.equal(qqCalls[0].title, item.title, 'QQ 推送标题应与应用内一致')
+  assert.equal(qqCalls[0].body, bodyOf(item), 'QQ 推送正文应与应用内一致')
+  setFocus(true)
+  SETTINGS.qqEnabled = false
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
+}
+
 // 8g) 设置面板：QQ 字段可编辑，secret 不回显；测试按钮走 /dsh-notify/qq
 {
   configSets.length = 0
@@ -704,6 +757,16 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
   const sectionTree = settingsCard.render()
   const text = textOf(sectionTree)
   assert(/启用 QQ 机器人通知/.test(text), '设置面板应有 QQ 总开关')
+  assert(/附带 AI 最终输出/.test(text), '设置面板应有「附带 AI 最终输出」选项')
+  // 开关行应是 role=switch 的按钮（现代化开关，而非原生 checkbox）
+  {
+    let switchRows = 0
+    walk(sectionTree, (n) => {
+      if (typeof n !== 'object' || !n.props) return
+      if (n.props.role === 'switch' && typeof n.props.className === 'string' && n.props.className.includes('dshn-settings-row')) switchRows++
+    })
+    assert(switchRows >= 10, '设置面板的开关行应渲染为 role=switch 开关')
+  }
   const fields = []
   walk(sectionTree, (n) => {
     if (typeof n !== 'object' || !n.props || typeof n.type !== 'function') return
@@ -734,6 +797,45 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
   testQQBtn.props.onClick()
   assert.equal(qqCalls.length, 1, '测试 QQ 通知应请求 /dsh-notify/qq')
   assert.match(qqCalls[0].title, /通知测试/, '测试 QQ 推送应带测试标题')
+}
+
+// 8h) QQ OpenID 自动获取：点击按钮 → 调 /dsh-notify/qq/bind start → 轮询拿到 OpenID → 写回配置
+{
+  const saved = { qqAppId: SETTINGS.qqAppId, qqOpenId: SETTINGS.qqOpenId, qqOpenIdType: SETTINGS.qqOpenIdType }
+  SETTINGS.qqAppId = '102000000'
+  SETTINGS.qqOpenId = ''
+  SETTINGS.qqOpenIdType = 'group'
+  configSets.length = 0
+  bindCalls.length = 0
+  bindStatusResponse = { ok: true, state: { bindId: 'bind-1', kind: 'group', status: 'success', verifyCode: '', openid: 'GROUP_OPENID_1', message: '已获取 OpenID', elapsedSec: 2 } }
+  const realSetInterval = windowStub.setInterval
+  const realClearInterval = windowStub.clearInterval
+  const intervals = []
+  windowStub.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return 9999 }
+  windowStub.clearInterval = () => {}
+  try {
+    const face = captured.sectionOpts.inject()
+    const card = mountComponent(captured.sectionComp, face)
+    const tree = card.render()
+    const bindBtn = byText(tree, 'dshn-settings-btn', /自动获取 OpenID/)
+    assert(bindBtn, '应提供「自动获取 OpenID」按钮')
+    bindBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 0))
+    assert(bindCalls.some((c) => c.action === 'start' && c.kind === 'group'), '点击应请求 /dsh-notify/qq/bind start')
+    assert.equal(intervals.length, 1, '启动绑定后应开始轮询')
+    const tree2 = card.render()
+    assert(/4321/.test(textOf(tree2)), '等待中应显示 4 位验证码')
+    intervals[0].fn()
+    await new Promise((r) => setTimeout(r, 0))
+    assert(bindCalls.some((c) => c.action === 'status' && c.bindId === 'bind-1'), '应轮询绑定状态')
+    assert(configSets.some(([k, v]) => k === 'qqOpenId' && v === 'GROUP_OPENID_1'), '绑定成功后应把 OpenID 写回配置')
+  } finally {
+    windowStub.setInterval = realSetInterval
+    windowStub.clearInterval = realClearInterval
+    SETTINGS.qqAppId = saved.qqAppId
+    SETTINGS.qqOpenId = saved.qqOpenId
+    SETTINGS.qqOpenIdType = saved.qqOpenIdType
+  }
 }
 
 // 9) 服务迟到：apply 执行时 uiSession / jobs 还没注册，之后才到位。
