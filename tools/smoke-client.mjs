@@ -23,6 +23,7 @@ const React = {
   },
   useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
   useState(init) { return [typeof init === 'function' ? init() : init, () => {}] },
+  useEffect() {},
 }
 const ReactDOM = {
   createRoot() {
@@ -83,6 +84,7 @@ globalThis.localStorage = {
 // 记录页面内放音次数与原生通知请求
 const audioPlays = { count: 0 }
 const nativeCalls = []
+const qqCalls = []
 globalThis.Audio = class {
   play() { audioPlays.count += 1; return Promise.resolve() }
 }
@@ -96,6 +98,11 @@ globalThis.fetch = (url, init) => {
     let payload = null
     try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = null }
     nativeCalls.push(payload)
+  }
+  if (String(url).includes('/dsh-notify/qq')) {
+    let payload = null
+    try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = null }
+    qqCalls.push(payload)
   }
   return Promise.resolve({ ok: true })
 }
@@ -115,6 +122,7 @@ assert.deepEqual(mod.inject, ['sessions', 'slots'], 'inject 只应保留核心�
 const SETTINGS = {
   enabled: true, inApp: true, sound: true, native: true, newSession: true,
   approval: true, question: true, taskComplete: true, taskInterrupted: true, jobs: true,
+  qqEnabled: false, qqAppId: '', qqAppSecret: '', qqOpenIdType: 'group', qqOpenId: '',
 }
 const NOW = Date.now()
 const HOUR = 3600 * 1000
@@ -173,13 +181,22 @@ const jobs = {
 const emitJobs = () => jobsSubs.forEach((fn) => fn())
 
 // configForms：0.1.7 的设置读写面
+const configSets = []
 const configForm = {
   getSnapshot: () => ({ status: 'ready', value: SETTINGS, revision: 1, writable: true, mode: 'host' }),
   subscribe: () => () => {},
-  set: async () => true,
+  set: async (field, value) => { configSets.push([field, value]); return true },
 }
 const requestedEntries = []
-const configForms = { get: (entryId) => { requestedEntries.push(entryId); return configForm } }
+// DSH 0.3.x 的 settings.describe() 暴露 Loader 实际挂载 id（桌面端为 include:dsh-notify）
+const describeMirror = {
+  getSnapshot: () => ({ status: 'ready', view: { writable: true, namespaces: [{ ns: 'include:dsh-notify' }] }, error: null }),
+  subscribe: () => () => {},
+}
+const configForms = {
+  describe: () => describeMirror,
+  get: (entryId) => { requestedEntries.push(entryId); return configForm },
+}
 
 const scope = { getSnapshot: () => ({ status: 'ready', value: SETTINGS }), subscribe: () => () => {}, set: async () => {} }
 function slotsStub() {
@@ -277,6 +294,14 @@ es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: 
 assert(snapshot().some((t) => /任务完成/.test(bodyOf(t))), '普通会话的 turn/end 应通知')
 snapshot().slice().forEach((t) => toastStore.remove(t.id))
 
+// 4c) 正在看这个会话时，turn/end 也必须通知（0.8.0 修复：旧焦点守卫会把通知直接丢掉）
+setFocus(true)
+setCurrent('s1')
+es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: 'proj', reason: 'completed' }) })
+assert(snapshot().some((t) => /任务完成/.test(bodyOf(t))), '当前会话完成时也应通知，不能因为焦点在内而丢弃')
+setCurrent(undefined)
+snapshot().slice().forEach((t) => toastStore.remove(t.id))
+
 // 5) 待审批（sessionStatus）→ 通知带 批准/拒绝
 const approval = {
   sessionId: 's2', key: 'approval:1', kind: 'approval', toolName: 'pwsh',
@@ -310,17 +335,35 @@ assert(!snapshot().some((t) => t.toastKey === 'pending:question:1'), '解决后�
 // 把它渲染成元素树，再按 className 找出输入框与按钮，模拟用户操作，
 // 以此验证提交给 PendingQuestion.answer 的载荷形状与官方 QuestionComposer 一致。
 function mountComponent(fn, props) {
-  const slots = []
-  let index = 0
+  const stateSlots = []
+  const effectSlots = []
+  let stateIndex = 0
+  let effectIndex = 0
   return {
     render() {
-      const saved = React.useState
+      const savedState = React.useState
+      const savedEffect = React.useEffect
       React.useState = (init) => {
-        const at = index++
-        if (!(at in slots)) slots[at] = typeof init === 'function' ? init() : init
-        return [slots[at], (value) => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }]
+        const at = stateIndex++
+        if (!(at in stateSlots)) stateSlots[at] = typeof init === 'function' ? init() : init
+        return [stateSlots[at], (value) => { stateSlots[at] = typeof value === 'function' ? value(stateSlots[at]) : value }]
       }
-      try { index = 0; return fn(props) } finally { React.useState = saved }
+      const pendingEffects = []
+      React.useEffect = (cb) => {
+        const at = effectIndex++
+        if (!(at in effectSlots)) { effectSlots[at] = true; pendingEffects.push(cb) }
+      }
+      let tree
+      try {
+        stateIndex = 0
+        effectIndex = 0
+        tree = fn(props)
+      } finally {
+        React.useState = savedState
+        React.useEffect = savedEffect
+      }
+      pendingEffects.forEach((cb) => { try { cb() } catch (e) { /* ignore */ } })
+      return tree
     },
   }
 }
@@ -548,10 +591,14 @@ assert(!/方案A\(推荐\)/.test(optText), '展示时应剥掉原始后缀')
   snapshot().slice().forEach((t) => toastStore.remove(t.id))
 }
 
-// 8) 设置：应通过 configForms 取 'dsh-notify' 条目
+// 8) 设置：应向 configForms.describe() 询问实际命名空间并绑定表单
 const face = captured.sectionOpts.inject()
-assert.equal(face.scope, configForm, '设置面板应绑定 configForms 的表单')
-assert(requestedEntries.includes('dsh-notify'), "configForms.get('dsh-notify') 应被调用")
+assert.equal(typeof face.scope.getSnapshot, 'function', '设置面板应注入设置门面')
+assert.equal(typeof face.scope.subscribe, 'function', '设置门面应提供 subscribe')
+assert.equal(typeof face.scope.set, 'function', '设置门面应提供 set')
+assert.equal(face.scope.getSnapshot().status, 'ready', '门面应绑定到可用表单')
+assert.equal(face.scope.getSnapshot().value.qqOpenIdType, 'group', '门面应返回表单快照值')
+assert(requestedEntries.includes('include:dsh-notify'), "应按 describe 暴露的命名空间 include:dsh-notify 调 configForms.get")
 
 // 8b) 提示音：前台在页面内发声，后台交给系统通知发声（各响一次，不重复）
 //
@@ -619,11 +666,138 @@ bodyToast.onOpen()
 assert.deepEqual(openedSessions, ['s2'], '点正文应调用 uiWorkspace.openSession(s2)')
 snapshot().slice().forEach((t) => toastStore.remove(t.id))
 
-// 9) 优雅降级：uiSession / jobs / configForms 全缺席也要能加载
+// 8e) QQ 机器人通道：默认关闭 → 不请求 /dsh-notify/qq
+qqCalls.length = 0
+listState = Object.assign({}, listState, {
+  ids: listState.ids.concat('sqq0'),
+  byId: Object.assign({}, listState.byId, { sqq0: { id: 'sqq0', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+})
+emitList()
+assert.equal(qqCalls.length, 0, 'QQ 通道默认关闭时不应请求 /dsh-notify/qq')
+snapshot().slice().forEach((t) => toastStore.remove(t.id))
+
+// 8f) 开启 QQ 通道 → 每条通知都推送一次；turn-end 由服务端直推，客户端不重复推
+SETTINGS.qqEnabled = true
+qqCalls.length = 0
+listState = Object.assign({}, listState, {
+  ids: listState.ids.concat('sqq1'),
+  byId: Object.assign({}, listState.byId, { sqq1: { id: 'sqq1', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+})
+emitList()
+assert.equal(qqCalls.length, 1, '开启 QQ 通道后通知应推送一次')
+assert.match(qqCalls[0].title, /proj/, 'QQ 推送应带标题')
+assert.match(qqCalls[0].body, /新会话已创建/, 'QQ 推送应带正文')
+snapshot().slice().forEach((t) => toastStore.remove(t.id))
+
+qqCalls.length = 0
+es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: 'proj', reason: 'completed' }) })
+assert.equal(qqCalls.length, 0, 'turn-end 由服务端直推 QQ，客户端不应重复推送')
+SETTINGS.qqEnabled = false
+snapshot().slice().forEach((t) => toastStore.remove(t.id))
+
+// 8g) 设置面板：QQ 字段可编辑，secret 不回显；测试按钮走 /dsh-notify/qq
+{
+  configSets.length = 0
+  qqCalls.length = 0
+  const face = captured.sectionOpts.inject()
+  const settingsCard = mountComponent(captured.sectionComp, face)
+  const sectionTree = settingsCard.render()
+  const text = textOf(sectionTree)
+  assert(/启用 QQ 机器人通知/.test(text), '设置面板应有 QQ 总开关')
+  const fields = []
+  walk(sectionTree, (n) => {
+    if (typeof n !== 'object' || !n.props || typeof n.type !== 'function') return
+    if ('onCommit' in n.props && 'label' in n.props) fields.push(n)
+  })
+  const appIdField = fields.find((f) => f.props.label === 'AppID')
+  const secretField = fields.find((f) => f.props.label === 'AppSecret')
+  const openIdField = fields.find((f) => f.props.label === 'OpenID')
+  assert(appIdField && secretField && openIdField, '设置面板应渲染 AppID / AppSecret / OpenID 字段')
+  assert.equal(secretField.props.type, 'password', 'AppSecret 应使用密码输入框')
+  assert.equal(secretField.props.value, '', 'AppSecret 不应从 snapshot 回显')
+
+  const appIdCard = mountComponent(appIdField.type, appIdField.props)
+  const appIdInput = findAll(appIdCard.render(), 'dshn-settings-input')[0]
+  appIdInput.props.onChange({ target: { value: '102000000' } })
+  findAll(appIdCard.render(), 'dshn-settings-input')[0].props.onBlur()
+  assert(configSets.some(([k, v]) => k === 'qqAppId' && v === '102000000'), 'AppID 失焦应写入配置')
+
+  const secretCard = mountComponent(secretField.type, secretField.props)
+  const secretInput = findAll(secretCard.render(), 'dshn-settings-input')[0]
+  secretInput.props.onChange({ target: { value: 'sec-123' } })
+  findAll(secretCard.render(), 'dshn-settings-input')[0].props.onBlur()
+  assert(configSets.some(([k, v]) => k === 'qqAppSecret' && v === 'sec-123'), 'AppSecret 失焦应写入配置')
+  assert.equal(findAll(secretCard.render(), 'dshn-settings-input')[0].props.value, '', '提交后输入框应清空')
+
+  const testQQBtn = byText(sectionTree, 'dshn-settings-btn', /测试 QQ 通知/)
+  assert(testQQBtn, '应提供测试 QQ 通知按钮')
+  testQQBtn.props.onClick()
+  assert.equal(qqCalls.length, 1, '测试 QQ 通知应请求 /dsh-notify/qq')
+  assert.match(qqCalls[0].title, /通知测试/, '测试 QQ 推送应带测试标题')
+}
+
+// 9) 服务迟到：apply 执行时 uiSession / jobs 还没注册，之后才到位。
+// 这是 0.7.0 在真实 DSH 上「待审批通知全静默」的根因——cordis 在 inject 依赖
+// 就绪的瞬间同步跑 apply，而这两个服务是别的插件提供的，那时还不存在。
+// 只要迟到的服务能被重新挂上订阅，这里就应当照常收到通知。
+{
+  const handlers = {}
+  const late = { uiSession: null, jobs: null, configForms: null }
+  captured.store = null
+  mod.apply({
+    effect(fn) { const d = fn(); return () => { if (typeof d === 'function') d() } },
+    slots: slotsStub(),
+    locale: { register() {}, bind: () => (k) => k },
+    get(name) {
+      if (name === 'sessions') return sessions
+      if (name === 'slots') return slotsStub()
+      if (name === 'uiWorkspace') return uiWorkspace
+      if (name === 'locale') return { register() {}, bind: () => (k) => k }
+      if (name in late) return late[name] || undefined
+      return undefined
+    },
+    on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); return () => {} },
+  })
+  const lateStore = captured.store
+  assert(lateStore, '服务迟到时插件仍应加载')
+  const lateSnap = () => lateStore.getSnapshot()
+
+  // 服务此刻到位 → 派发 cordis 的 internal/service，插件应立刻挂上订阅
+  late.uiSession = uiSession
+  late.jobs = jobs
+  ;(handlers['internal/service'] || []).forEach((fn) => { fn('uiSession'); fn('jobs') })
+
+  // 订阅真的挂上了吗？用一个新的待审批来验证（不走 GET，直接改 sessionStatus）
+  statusMap = new Map([['s2', {
+    running: true, completionUnread: false,
+    pendingInteraction: {
+      sessionId: 's2', key: 'approval:late', kind: 'approval', toolName: 'pwsh',
+      reason: '迟到的服务也应通知', answers: [], answer() { return Promise.resolve() },
+    },
+  }]])
+  emitStatus()
+  assert(
+    lateSnap().some((t) => t.toastKey === 'pending:approval:late'),
+    '迟到的 sessionStatus 服务也应挂上订阅并通知'
+  )
+
+  // jobs 迟到同样要生效
+  jobsRows = { s1: [{ id: 'job-late', label: 'late-build', status: 'running' }] }
+  emitJobs()
+  jobsRows = { s1: [{ id: 'job-late', label: 'late-build', status: 'completed' }] }
+  emitJobs()
+  assert(
+    lateSnap().some((t) => /late-build/.test(t.body || '')),
+    '迟到的 jobs 服务也应挂上订阅并通知'
+  )
+}
+
+// 9b) 真缺席：uiSession / jobs / configForms 全都没有，也要能加载且只降级一次
 captured.store = null
 mod.apply(makeCtx({
   get(name) {
     if (name === 'sessions') return sessions
+    if (name === 'slots') return slotsStub()
     return undefined
   },
 }))

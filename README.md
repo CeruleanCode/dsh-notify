@@ -2,9 +2,9 @@
 
 # 🔔 dsh-notify
 
-**DeepSeek Harness 通用通知插件** — 新会话 / 待审批 / 任务完成 / 任务中断，一个都不错过。
+**DeepSeek Harness 通用通知插件** — 新会话 / 待审批 / 任务完成 / 任务中断，一个都不错过；可选 QQ 机器人通道（默认关闭）。
 
-![Version](https://img.shields.io/badge/version-0.7.0-4c7ef3?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.8.0-4c7ef3?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20macOS-0078d6?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![Runtime](https://img.shields.io/badge/runtime-DSH%20Web%20GUI-ff6b6b?style=flat-square)
@@ -22,6 +22,7 @@
 | 🔔 **应用内通知**<br>焦点在 DSH 时，右上角弹出 Telegram 风格 Toast 并播放提示音 | 🪟 **Windows 原生通知**<br>焦点离开 DSH 时，由系统通知中心弹出并发出提示音（PowerShell + WinRT，无需管理员） | 🍎 **macOS 原生通知**<br>焦点离开 DSH 时，由 macOS 通知中心弹出（osascript，零依赖） |
 | 🎛️ **设置面板**<br>Web UI 设置 → 通知：总开关、通道开关、场景开关 | 📋 **通知日志**<br>记录内容 + 本地时区时间（如 `GMT+8`），最多 100 条 | 🚀 **重启不刷屏**<br>首次加载仅播种基线，历史状态不会重复补通知 |
 | 🤖 **子代理静音**<br>子代理会话不产生「新会话」「任务完成」通知，fan-out 工作流不会刷屏 | 📉 **任务订阅有界**<br>只订阅可能还有任务在跑的会话，不给全部历史会话开流 | ⚖️ **按需降级**<br>可选服务缺失时只关掉对应功能，插件本身永远能加载 |
+| 💬 **QQ 机器人通道**<br>可选、默认关闭；开启后所有通知同时推送到 QQ 群聊 / 私聊 / 频道 | 🔐 **AppSecret 不落页面**<br>AppSecret 标记为 secret 只存本机，客户端不回显也拿不到明文 | 🎯 **任务结束直推**<br>任务完成 / 中断由服务端直接推 QQ，网页关着也能收到 |
 
 > 原生通知**只负责提醒**，不做点击回调 / 一键审批 / 带回前台（已移除 wscript + VBS 激活链路，避免被 360 等安全软件误报为木马）。待审批请回到 DSH 界面，在应用内通知或审批面板中处理。
 
@@ -34,7 +35,7 @@
 pnpm pack --pack-destination ..
 
 # 安装到 DSH profile（新版桌面端是 desktop，旧版 Web 是 web）
-dsh plugin --profile desktop add having5548-dsh-notify-0.7.0.tgz
+dsh plugin --profile desktop add having5548-dsh-notify-0.8.0.tgz
 ```
 
 安装完成后**重启 DSH Web GUI** 生效（重启会中断当前会话，请先保存手头任务）。
@@ -44,6 +45,7 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.7.0.tgz
 - 打开 **设置 → 通知** 管理开关、测试通知、查看日志
 - 什么都不用配置即可开箱即用：**前台后台都会响提示音**——焦点在内时弹应用内通知并在页面内发声，焦点在外时由系统原生通知发声（每条通知各响一次，不会重复）
 - 待审批时：焦点在内会弹应用内通知（含批准 / 拒绝按钮）；焦点在外会收到系统原生通知提醒，回到 DSH 处理
+- QQ 通知默认关闭；需要时在 **设置 → 通知 → QQ 机器人通知** 里打开并填写 AppID / AppSecret / 接收端，详见下文
 
 ## 🧩 触发场景
 
@@ -55,6 +57,29 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.7.0.tgz
 | 任务完成 | 服务端 `turn/end` reason=`completed`（**子代理会话除外**） | 任务完成 |
 | 任务中断 / 失败 | 服务端 `turn/end` reason=`aborted/error/interrupted` | 任务被中断 / 任务失败 |
 | 后台任务 | `ctx.jobs` 名册里该任务转为 `completed/killed/failed` | 后台任务完成 / 被中断 / 失败 |
+
+> 任务完成 / 中断通知不再因为「你正看着这个会话」而被丢弃（0.8.0 修复）：旧版 `turn/end` 带焦点守卫，当前会话在前台时通知会直接消失，表现为「会话明明完成了却没提醒」。现在只要不是子代理会话，`turn/end` 一定会通知。
+
+## 💬 QQ 机器人通知
+
+QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 QQ（与本地应用内 / 系统通知并行，不会互相替代）。实现参考 [microsoft-rewards-docker-main](../microsoft-rewards-docker-main/src/core/notifier.js)：AppID + AppSecret 换取 `access_token`，再调用 QQ OpenAPI 发送纯文本消息。
+
+### 开启步骤
+
+1. 在 [QQ 开放平台](https://q.qq.com/) 创建机器人，拿到 **AppID** 与 **AppSecret**
+2. 打开 **设置 → 通知 → QQ 机器人通知**，勾选「启用 QQ 机器人通知」
+3. 填写 **AppID**、**AppSecret**（保存后输入框自动清空，不会回显）、**接收端类型**（群聊 / 私聊 / 频道）与 **OpenID**
+4. 点「测试 QQ 通知」验证连通性；也可以直接等真实事件触发
+
+### 实现要点
+
+- 配置字段：`qqEnabled`（默认 `false`）、`qqAppId`、`qqAppSecret`（`.role('secret')`）、`qqOpenIdType`（`group` / `user` / `channel`，默认 `group`）、`qqOpenId`
+- **AppSecret 只保存在服务端配置里**：DSH 的 `redactSecrets` 会在配置跨 wire 时剥离 secret 字段，客户端只负责写配置与触发推送（`POST /dsh-notify/qq`），发送逻辑全在服务端
+- **任务完成 / 中断由服务端直推 QQ**：在 `session/event` 收到 `turn/end` 时直接调用 QQ OpenAPI，不依赖网页端 SSE 是否还连着；客户端对 `turn-end` 不再重复推 QQ，避免一条通知推两次
+- **其余通知（新会话 / 待审批 / 待回答 / 后台任务）由客户端触发**：`notify()` 在开启 QQ 后统一 `POST /dsh-notify/qq`，多页面通过 tag 在服务端 800ms 去重
+- **token 缓存**：按 AppID 缓存到过期前 60 秒；401 / token 相关错误会强制刷新一次再重试，额度与权限类错误不重试
+- **入口容错**：依次尝试 `https://api.sgroup.qq.com` 与 `https://api.bot.qq.com`；群聊 / 私聊带 `msg_type: 0`，频道不带；正文上限 1200 字，超长截断并追加「…（内容过长已截断）」
+- 发送失败只写一条 `console.warn`，不影响主流程，也不会阻塞本地通知
 
 ## 💬 问题通知内联作答
 
@@ -76,9 +101,10 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.7.0.tgz
 - **总开关**：启用通知（关闭后不再发出任何通知，客户端 + 服务端双重拦截）
 - **通道开关**：应用内通知 / 提示音 / 系统通知（失焦时）。提示音开关同时控制前台（页面内发声）和后台（系统通知发声）
 - **场景开关**：新会话、待审批、待回答·计划审阅、任务完成、任务中断·失败、后台任务
-- **测试按钮**：测试应用内通知、测试系统通知、测试审批通知
+- **QQ 机器人通知**：启用开关、AppID、AppSecret（密码框、不回显）、接收端类型、OpenID
+- **测试按钮**：测试应用内通知、测试系统通知、测试审批通知、测试 QQ 通知
 - **通知日志（已通知）**：内容 + 本地时区时间（如 `2026-08-23 22:45:01 GMT+8`），最多 100 条，可清空
-- 设置通过 DSH 官方设置系统持久化：服务端以模块导出的 `Config` schema 声明，客户端经 `ctx.configForms.get('dsh-notify')` 读写，与 Web UI 其他设置一致
+- 设置通过 DSH 官方设置系统持久化：服务端以模块导出的 `Config` schema 声明，客户端经 `ctx.configForms.describe()` 解析实际命名空间（DSH 0.3.x 桌面端为 `include:dsh-notify`）并绑定表单读写，与 Web UI 其他设置一致
 
 ## 🖥️ 系统原生通知说明
 
@@ -108,6 +134,9 @@ flowchart LR
     B -->|焦点在外| D[POST /dsh-notify/native]
     D -->|Windows| E[dsh-toast.ps1 弹原生 Toast + 系统提示音]
     D -->|macOS| F[osascript 弹原生通知 + 系统提示音]
+    B -->|QQ 通道开启| Q[POST /dsh-notify/qq]
+    A -->|QQ 通道开启<br/>turn/end 由服务端直推| Q
+    Q -->|token 缓存 + OpenAPI| G[QQ 机器人 · 群聊 / 私聊 / 频道]
 ```
 
 要点：
@@ -117,7 +146,10 @@ flowchart LR
   - 浏览器会限流后台标签页的播放，所以后台不适合依赖页面内发声——这正是把声音交给系统通知的原因
   - 若「系统通知」通道被关掉，后台退回页面内发声（尽力而为，可能被浏览器限流）
 - 服务端 SSE 只推 `turn/end`；**待审批 / 待回答 / 计划审阅由客户端直接从 `ctx.uiSession.sessionStatus` 读取**——那是官方审批面板与侧边栏角标用的同一个事实源，服务端再广播一份只会造成一次审批弹两条通知
+- **任务完成通知不再按焦点丢弃**：旧版 `handleTurnEnd` 里有一条 `if (focused && currentSessionId() === sessionId) return`，导致你正看着的会话结束时什么都不弹。0.8.0 已移除该守卫，子代理过滤保留
+- **QQ 通道与本地通道并行**：开启后 `notify()` 除了应用内 / 系统通知，还会推一份到 QQ；本地通道全部关闭时 QQ 仍会推送，且不再额外播放本地提示音
 - 客户端只把 `sessions` / `slots` 放进 `inject`，其余服务（`configForms` / `uiSession` / `jobs` / `locale`）一律惰性解析：DSH 小版本升级常会改名或移除客户端服务，硬依赖会让整个插件停在 `pending`、连通知都发不出来。**宁可少一个功能，也不能整个插件不加载**
+- **惰性解析必须配合「服务迟到」处理（0.7.1 修的一个真实事故）**：cordis 在 `inject` 依赖就绪的**当下同步**执行 `apply`，而 `uiSession` / `jobs` 是别的插件提供的服务，那一刻往往还没注册。0.7.0 在 `apply` 里一次性 `ctx.get()` 取到 `undefined`，随后把订阅绑在 `null` 上，于是**待审批 / 待回答 / 计划审阅 / 后台任务通知全部静默**，只在控制台留两条 warn。现在改为：先监听 cordis 的 `internal/service` 事件，服务一注册立刻挂订阅；再用 2 秒、每 200ms 一次的短轮询兜底（覆盖「监听注册前服务已到位」）；两者都失败才认定是真缺席并降级告警。事件监听不随轮询停止，所以慢加载的插件服务仍能被捕获
 - 应用内通知的「批准 / 拒绝」按钮直接调用 `PendingApproval.answer('allowed-once' | 'rejected')`，不需要先打开会话；待办在别处被应答或取消后，对应 Toast 会自动撤掉
 - **子代理会话被静音**：DSH 的子代理各自拥有独立会话（客户端 `SessionSummary.origin`、服务端 `session.header.origin` 均为 `'subagent'`），它们的每一轮都会 `turn/end`——一次 fan-out 工作流能刷出几十条通知。服务端在广播前就拦掉，「新会话」「任务完成」两侧也各自过滤。**审批 / 待回答不过滤**：漏掉一次授权的代价远大于多一条通知
 - 后台任务名册是**按会话订阅**的（`ctx.jobs.watchRows`），每个订阅在服务端是一条常开的 `job.list` 流。插件只订阅「可能还有任务在跑」的会话：当前会话、正在运行的会话、12 小时内活跃过的会话、以及名册里当前仍有任务的会话，其余不订阅
@@ -129,8 +161,8 @@ flowchart LR
 
 ```
 dsh-notify/
-├─ lib/index.js            # 服务端：路由 + SSE + 会话事件监听 + 跨平台原生通知触发
-├─ lib/client.js           # 客户端：应用内 Toast + 音频 + 焦点检测 + 审批应答 + 设置页
+├─ lib/index.js            # 服务端：路由 + SSE + 会话事件监听 + 原生通知 + QQ 机器人推送
+├─ lib/client.js           # 客户端：应用内 Toast + 音频 + 焦点检测 + 审批应答 + QQ 触发 + 设置页
 ├─ scripts/dsh-toast.ps1    # Windows 原生 Toast（PowerShell + WinRT，纯通知无激活）
 ├─ assets/notify.wav        # 自带提示音（合成，无版权）
 ├─ assets/dsh-notify.ico    # 通知图标（合成，无版权）
@@ -163,6 +195,10 @@ pnpm pack --pack-destination ..
 > （0.1.5 → 0.1.7 就删掉了 `settingsScope`、把 `uiSession.pendingInteractions` 并进了
 > `sessionStatus`、把 `jobsBySession` 搬到了 `ctx.jobs`）。插件的 `inject` 里只要有一个服务
 > 不存在，cordis 就会让它在 `pending` 里一直等——**插件完全不加载，而且没有任何报错**。
+>
+> 反过来的坑同样要命：服务**存在但当时还没注册**（0.7.1 修的正是这个），插件会正常加载、
+> 控制台只有两条 warn，功能却全静默。所以测试里现在有一条专门的「服务迟到」用例
+> （`9) 服务迟到`），它会在旧实现上失败——改动这块代码时别把它删了。
 
 ## 📄 License
 
