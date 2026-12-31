@@ -957,6 +957,7 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
   // 导入自定义音效
   const fileInput = findAll(tree, 'dshn-sound-file')[0]
   assert(fileInput, '应有文件选择输入框')
+  assert(fileInput.props.style && fileInput.props.style.display === 'none', '文件选择框即使 CSS 未生效也必须隐藏')
   const file = { name: '我的铃声.mp3', size: 4096, type: 'audio/mpeg', arrayBuffer: () => Promise.resolve(new ArrayBuffer(4096)) }
   fileInput.props.onChange({ target: { files: [file], value: '' } })
   await new Promise((r) => setTimeout(r, 0))
@@ -1098,5 +1099,24 @@ mod.apply(makeCtx({
 }))
 assert(captured.store, '缺少可选服务时插件仍应加载')
 assert(captured.sectionOpts, '设置分区仍应注册')
+
+
+// 8j) 插件热重载 / 版本升级后，旧的 <style data-dsh-notify-css> 标签必须被覆盖为最新样式
+{
+  const oldTag = { attrs: { "data-dsh-notify-css": "1" }, textContent: ".dshn-root{top:0}", setAttribute(k, v) { this.attrs[k] = v } }
+  const appended = []
+  const doc = {
+    head: { appendChild(el) { appended.push(el); return el } },
+    createElement() { return { attrs: {}, textContent: "", setAttribute(k, v) { this.attrs[k] = v } } },
+    querySelector(sel) { return sel === "style[data-dsh-notify-css]" ? oldTag : null },
+    addEventListener() {}, removeEventListener() {},
+  }
+  const win = { __ModuleLoader__: { load(spec) { spec.factory((name) => name === 'react' ? React : ReactDOM) } }, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }
+  new Function("window", "document", "localStorage", "Audio", "EventSource", "fetch", source)(
+    win, doc, { getItem: () => null, setItem() {}, removeItem() {} }, function () {}, function () {}, () => Promise.resolve({ ok: true }))
+  assert.equal(appended.length, 0, "已有样式标签时不应重复插入新的 style 标签")
+  assert(oldTag.textContent.includes(".dshn-sound-tile"), "热重载后旧 style 标签应被写入新版音效样式")
+  assert(oldTag.textContent.includes(".dshn-sound-file{display:none}"), "样式表应隐藏文件选择框")
+}
 
 console.log('OK: 客户端接线全部通过（sessionStatus / jobs 订阅有界 / configForms / 子代理过滤 / 前台后台提示音 / 查看跳转 / 优雅降级）')

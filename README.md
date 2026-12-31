@@ -33,11 +33,12 @@
 ### 打包安装
 
 ```powershell
-# 在项目目录下打包
-pnpm pack --pack-destination ..
+# 在项目目录下打包（默认输出到本项目的 dist/ 目录）
+npm run build
+# 或：pnpm pack --pack-destination dist
 
 # 安装到 DSH profile（新版桌面端是 desktop，旧版 Web 是 web）
-dsh plugin --profile desktop add having5548-dsh-notify-0.9.0.tgz
+dsh plugin --profile desktop add dist/having5548-dsh-notify-0.9.1.tgz
 ```
 
 安装完成后**重启 DSH Web GUI** 生效（重启会中断当前会话，请先保存手头任务）。
@@ -222,8 +223,8 @@ node --check lib/index.js
 node --check lib/client.js
 node --check lib/sounds.js
 
-# 打包
-pnpm pack --pack-destination ..
+# 打包（产物写入项目内 dist/ 目录）
+npm run build
 ```
 
 > **DSH 升级后请务必跑一遍 `tools/smoke-client.mjs`。** DSH 小版本之间会改名或移除客户端服务
