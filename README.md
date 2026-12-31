@@ -4,7 +4,7 @@
 
 **DeepSeek Harness 通用通知插件** — 新会话 / 待审批 / 任务完成 / 任务中断，一个都不错过；可选 QQ 机器人通道（默认关闭）。
 
-![Version](https://img.shields.io/badge/version-0.8.1-4c7ef3?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.9.0-4c7ef3?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20macOS-0078d6?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![Runtime](https://img.shields.io/badge/runtime-DSH%20Web%20GUI-ff6b6b?style=flat-square)
@@ -24,6 +24,7 @@
 | 🤖 **子代理静音**<br>子代理会话不产生「新会话」「任务完成」通知，fan-out 工作流不会刷屏 | 📉 **任务订阅有界**<br>只订阅可能还有任务在跑的会话，不给全部历史会话开流 | ⚖️ **按需降级**<br>可选服务缺失时只关掉对应功能，插件本身永远能加载 |
 | 💬 **QQ 机器人通道**<br>可选、默认关闭；开启后所有通知同时推送到 QQ 群聊 / 私聊 / 频道 | 🔐 **AppSecret 不落页面**<br>AppSecret 标记为 secret 只存本机，客户端不回显也拿不到明文 | 🎯 **任务结束直推**<br>任务完成 / 中断由服务端直接推 QQ，网页关着也能收到 |
 | 🕒 **三通道正文一致**<br>应用内 / 系统原生 / QQ 共用同一份标题与带本地时间戳的正文 | 📝 **QQ 附带 AI 输出**<br>可选项，任务完成时在 QQ 消息末尾附带 AI 最终输出（默认关闭） | |
+| 🔔 **完整提示音**<br>修复提示音只「滴」一声就没的截断问题，完整播完；内置 8 个合成音效可选 | 🎧 **试听 + 自定义导入**<br>设置页直接试听；可导入自己的音频（MP3 / OGG / WAV / AAC / FLAC / WMA / AIFF 等） | |
 
 > 原生通知**只负责提醒**，不做点击回调 / 一键审批 / 带回前台（已移除 wscript + VBS 激活链路，避免被 360 等安全软件误报为木马）。待审批请回到 DSH 界面，在应用内通知或审批面板中处理。
 
@@ -36,7 +37,7 @@
 pnpm pack --pack-destination ..
 
 # 安装到 DSH profile（新版桌面端是 desktop，旧版 Web 是 web）
-dsh plugin --profile desktop add having5548-dsh-notify-0.8.1.tgz
+dsh plugin --profile desktop add having5548-dsh-notify-0.9.0.tgz
 ```
 
 安装完成后**重启 DSH Web GUI** 生效（重启会中断当前会话，请先保存手头任务）。
@@ -45,6 +46,7 @@ dsh plugin --profile desktop add having5548-dsh-notify-0.8.1.tgz
 
 - 打开 **设置 → 通知** 管理开关、测试通知、查看日志
 - 什么都不用配置即可开箱即用：**前台后台都会响提示音**——焦点在内时弹应用内通知并在页面内发声，焦点在外时由系统原生通知发声（每条通知各响一次，不会重复）
+- 在 **设置 → 通知 → 提示音** 里可以挑选内置音效、试听，或导入自己的音频文件（导入后自动转为浏览器兼容的 WAV）
 - 待审批时：焦点在内会弹应用内通知（含批准 / 拒绝按钮）；焦点在外会收到系统原生通知提醒，回到 DSH 处理
 - QQ 通知默认关闭；需要时在 **设置 → 通知 → QQ 机器人通知** 里打开并填写 AppID / AppSecret / 接收端，详见下文
 
@@ -100,12 +102,28 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 - **作答后回执**：提交成功弹一条「已作答：<你的答案>」，失败则显示原因并保留卡片
 - **系统通知只做提醒**：Windows / macOS 通知正文含题目、选项摘要（超过 3 项写「等 N 项」）与「请回到 DSH 窗口作答」，不提供系统级按钮——作答统一在窗口内完成
 
+## 🔔 提示音与自定义音效
+
+- **修复「滴一声就没了」**：旧版播放后没有持有 `Audio` 引用，声音可能在播完前被垃圾回收；现在每条通知使用独立 `Audio` 实例，并把正在播放的实例保存在 `window.__dshNotifyAudios` 中直到 `ended`/`error`，同时设置 `preload='auto'`。最多同时保留 6 个实例（超过时停掉最早的），不会因为一条新通知就把前一条截断。
+- **内置 8 个音效**：`chime`（清脆叮咚，默认）、`bell`（明亮铃音）、`glass`（玻璃风铃）、`marimba`（木琴轻敲）、`bubble`（气泡轻弹）、`drop`（清泉水滴）、`rise`（上行三音）、`soft`（柔和提示），全部为 `tools/generate-audio.mjs` 合成、无版权，随包放在 `assets/sounds/`。
+- **试听**：设置页每个音效旁有「试听」按钮，立即播放完整音效；正在试听的音效再点可停止，切换另一项会自动停掉上一项。
+- **导入自定义音效**：在音效列表下方点「导入音效」，可选 `MP3 / OGG (oga, opus) / WAV / AAC / M4A / FLAC / WMA / AIFF (aif, aifc)`（点击选择文件或把文件拖进虚线区域），单个文件上限 15 MB，最多保留 50 个自定义音效。
+- **格式与存储**：
+  - WAV 原样保存并校验文件头；AIFF 有 ffmpeg 时用 ffmpeg 转 WAV，没有 ffmpeg 时用内置纯 JS 解码（未压缩 PCM）转 WAV
+  - WMA 必须由本机 `ffmpeg` 转 WAV，没有 ffmpeg 时导入会直接提示
+  - MP3 / OGG / AAC / M4A / FLAC：本机有 `ffmpeg` 时统一转 WAV（浏览器与系统原生通道都能可靠播放）；没有 ffmpeg 时保存原文件，由浏览器直接播放
+  - 自定义音效存放在 `$DSH_HOME/dsh-notify/sounds/`（未设置 `DSH_HOME` 时为 `%USERPROFILE%\.dsh\dsh-notify\sounds\`），索引文件 `index.json`，删除音效会同时删除文件
+  - 通过扩展名 + 文件头魔数识别格式；改了扩展名的伪音频会被拒绝，缺失扩展名但文件头可识别为 WAV 等格式时仍可导入
+- **选择持久化**：选中的音效保存在配置 `soundId` 里，默认 `chime`；自定义音效被删除后自动回退到默认音效
+- **安全**：导入文件名会被清洗为显示名，磁盘文件名仅使用自动生成的随机 ID；`/dsh-notify/sound?id=...` 只接受内置音效 ID 或 `index.json` 中的自定义 ID，拒绝一切路径穿越
+
 ## ⚙️ 设置面板
 
 插件在 **DSH Web UI 设置 → 通知** 注册管理页：
 
 - **总开关**：启用通知（关闭后不再发出任何通知，客户端 + 服务端双重拦截）
 - **通道开关**：应用内通知 / 提示音 / 系统通知（失焦时）。提示音开关同时控制前台（页面内发声）和后台（系统通知发声）
+- **提示音音效**：内置 8 个合成音效（清脆铃声、双音门铃、上行三音、软木鱼、水滴、木琴、数字脉冲、温柔钟声）任选，每个带「试听」按钮；下方「导入音效」可上传自己的音频文件，导入后可试听 / 删除（内置音效不可删）
 - **场景开关**：新会话、待审批、待回答·计划审阅、任务完成、任务中断·失败、后台任务
 - **QQ 机器人通知**：启用开关、AppID、AppSecret（密码框、不回显）、接收端类型（分段按钮）、OpenID（支持 🔗 自动获取）
 - **现代化界面**：卡片式分组 + 胶囊开关（`role=switch`）+ 38px 圆角输入框，贴合 Claude 风格；使用 DSH 语义化 CSS 变量自动适配明暗主题
@@ -115,6 +133,8 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 - 设置通过 DSH 官方设置系统持久化：服务端以模块导出的 `Config` schema 声明，客户端经 `ctx.configForms.describe()` 解析实际命名空间（DSH 0.3.x 桌面端为 `include:dsh-notify`）并绑定表单读写，与 Web UI 其他设置一致
 
 ## 🖥️ 系统原生通知说明
+
+> 前台（页面内通知）使用 `/dsh-notify/sound?id=<音效ID>` 播放当前选中的内置或自定义音效。后台（系统原生通知）会尽量沿用同一音效：Windows Toast 在 `<audio src>` 里写入选中音效的本地文件 URI（`file:///...wav`），macOS 先用 `afplay` 播放该文件，再发一条不带声音的通知。如果当前 Windows 版本不接受本地文件音效，后台可能听不到该音效（前台不受影响）。与关闭提示音时类似，前台和后台不会重复发声。
 
 ### Windows 10 / 11
 
@@ -169,14 +189,17 @@ flowchart LR
 
 ```
 dsh-notify/
-├─ lib/index.js            # 服务端：路由 + SSE + 会话事件监听 + 原生通知 + QQ 机器人推送
+├─ lib/index.js            # 服务端：路由 + SSE + 会话事件监听 + 原生通知 + QQ 机器人推送 + 音效接口
 ├─ lib/client.js           # 客户端：应用内 Toast + 音频 + 焦点检测 + 审批应答 + QQ 触发 + 设置页
+├─ lib/sounds.js           # 音效仓库：内置音效清单、自定义导入/删除、格式嗅探、AIFF→WAV 转换、ffmpeg 转码
 ├─ scripts/dsh-toast.ps1    # Windows 原生 Toast（PowerShell + WinRT，纯通知无激活）
-├─ assets/notify.wav        # 自带提示音（合成，无版权）
+├─ assets/notify.wav        # 旧版提示音（0.8.x 的默认音效，保留兼容）
+├─ assets/sounds/*.wav      # 8 个内置提示音（合成，无版权）
 ├─ assets/dsh-notify.ico    # 通知图标（合成，无版权）
-├─ tools/generate-audio.mjs # 重新生成提示音
+├─ tools/generate-audio.mjs # 重新生成内置音效
 ├─ tools/generate-icon.mjs  # 重新生成图标
 ├─ tools/smoke-client.mjs   # 客户端接线回归测试（打桩跑，无需浏览器）
+├─ tools/smoke-sounds.mjs   # 音效仓库回归测试（无需 DSH 运行时）
 ├─ cordis.patch.yml         # DSH bundle patch
 └─ package.json
 ```
@@ -187,6 +210,9 @@ dsh-notify/
 # 客户端接线回归测试（DSH 升级后必跑）
 node tools/smoke-client.mjs
 
+# 音效仓库回归测试
+node tools/smoke-sounds.mjs
+
 # 重新生成提示音 / 图标
 node tools/generate-audio.mjs
 node tools/generate-icon.mjs
@@ -194,6 +220,7 @@ node tools/generate-icon.mjs
 # 语法自检
 node --check lib/index.js
 node --check lib/client.js
+node --check lib/sounds.js
 
 # 打包
 pnpm pack --pack-destination ..

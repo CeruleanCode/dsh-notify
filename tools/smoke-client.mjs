@@ -83,19 +83,90 @@ globalThis.localStorage = {
 }
 // 记录页面内放音次数与原生通知请求
 const audioPlays = { count: 0 }
+const audioInstances = []
 const nativeCalls = []
 const qqCalls = []
 const bindCalls = []
 let bindStatusResponse = { ok: true, state: { bindId: 'bind-1', kind: 'group', status: 'success', verifyCode: '', openid: '', message: '', elapsedSec: 1 } }
 globalThis.Audio = class {
-  play() { audioPlays.count += 1; return Promise.resolve() }
+  constructor(src) {
+    this.src = src
+    this.paused = true
+    this.volume = 1
+    this.listeners = {}
+    audioInstances.push(this)
+  }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn) }
+  removeEventListener(type, fn) {
+    const arr = this.listeners[type] || []
+    const i = arr.indexOf(fn)
+    if (i >= 0) arr.splice(i, 1)
+  }
+  pause() { this.paused = true }
+  play() { this.paused = false; audioPlays.count += 1; return Promise.resolve() }
 }
+// 音效列表 / 导入 / 删除的桩状态
+const BUILTIN_SOUNDS = [
+  { id: 'chime', name: '清脆叮咚', desc: '经典双音铃铛，余韵自然', custom: false },
+  { id: 'bell', name: '明亮铃音', desc: '清亮的小铃铛，短促醒目', custom: false },
+  { id: 'glass', name: '玻璃风铃', desc: '三声错落的高频轻响', custom: false },
+  { id: 'marimba', name: '木琴轻敲', desc: '温暖的木质音色', custom: false },
+  { id: 'bubble', name: '气泡轻弹', desc: '俏皮的上升泡泡音', custom: false },
+  { id: 'drop', name: '清泉水滴', desc: '两滴清脆的水滴声', custom: false },
+  { id: 'rise', name: '上行三音', desc: '三连音上行提醒', custom: false },
+  { id: 'soft', name: '柔和提示', desc: '轻柔和弦，安静不打扰', custom: false },
+]
+const soundState = { custom: [], imports: [], deletes: [], maxBytes: 15 * 1024 * 1024, ffmpeg: true }
 const eventSources = []
 globalThis.EventSource = class {
   constructor(url) { this.url = url; eventSources.push(this) }
   close() {}
 }
 globalThis.fetch = (url, init) => {
+  if (String(url).includes('/dsh-notify/sounds')) {
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({
+        ok: true,
+        sounds: { builtin: BUILTIN_SOUNDS, custom: soundState.custom.slice() },
+        formats: ['mp3', 'ogg', 'wav', 'aac', 'flac', 'wma', 'aiff'],
+        maxBytes: soundState.maxBytes,
+        ffmpeg: soundState.ffmpeg,
+        defaultSoundId: 'chime',
+        selected: SETTINGS.soundId || 'chime',
+      }),
+    })
+  }
+  if (String(url).includes('/dsh-notify/sound/import')) {
+    const headers = (init && init.headers) || {}
+    const name = decodeURIComponent(headers['x-sound-name'] || '')
+    const bytes = init && init.body && typeof init.body.byteLength === 'number' ? init.body.byteLength : 0
+    soundState.imports.push({ name, bytes, contentType: headers['Content-Type'] })
+    const sound = { id: 'custom-' + (soundState.imports.length), name: '我的铃声', desc: '我的音效 · 0.1 KB', custom: true }
+    soundState.custom = soundState.custom.concat(sound)
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({
+        ok: true,
+        sound,
+        sounds: { builtin: BUILTIN_SOUNDS, custom: soundState.custom.slice() },
+      }),
+    })
+  }
+  if (String(url).includes('/dsh-notify/sound/delete')) {
+    let payload = {}
+    try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = {} }
+    soundState.deletes.push(payload.id)
+    soundState.custom = soundState.custom.filter((s) => s.id !== payload.id)
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({
+        ok: true,
+        removed: true,
+        sounds: { builtin: BUILTIN_SOUNDS, custom: soundState.custom.slice() },
+      }),
+    })
+  }
   if (String(url).includes('/dsh-notify/native')) {
     let payload = null
     try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = null }
@@ -138,6 +209,7 @@ assert.deepEqual(mod.inject, ['sessions', 'slots'], 'inject 只应保留核心�
 
 const SETTINGS = {
   enabled: true, inApp: true, sound: true, native: true, newSession: true,
+  soundId: 'chime',
   approval: true, question: true, taskComplete: true, taskInterrupted: true, jobs: true,
   qqEnabled: false, qqIncludeOutput: false, qqAppId: '', qqAppSecret: '', qqOpenIdType: 'group', qqOpenId: '',
 }
@@ -836,6 +908,127 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
     SETTINGS.qqOpenId = saved.qqOpenId
     SETTINGS.qqOpenIdType = saved.qqOpenIdType
   }
+}
+
+// 8i) 提示音效：多路播放不会互相打断、选择 / 试听 / 导入 / 删除
+{
+  audioInstances.length = 0
+  audioPlays.count = 0
+  configSets.length = 0
+  soundState.custom = []
+  soundState.imports.length = 0
+  soundState.deletes.length = 0
+  SETTINGS.soundId = 'chime'
+  const face = captured.sectionOpts.inject()
+  const card = mountComponent(captured.sectionComp, face)
+  card.render()
+  await new Promise((r) => setTimeout(r, 0))
+  let tree = card.render()
+  let text = textOf(tree)
+  assert(/内置音效/.test(text), '设置面板应有内置音效区域')
+  assert(findAll(tree, 'dshn-sound-tile').length >= 8, '应渲染至少 8 个内置音效')
+  assert(/MP3 \/ OGG \/ WAV \/ AAC \/ FLAC \/ WMA \/ AIFF/.test(text), '导入入口应展示支持的音频格式')
+  assert(byText(tree, 'dshn-sound-importTitle', /导入音效/), '应提供导入音效入口')
+
+  // 选择音效卡片并试听
+  const dropTile = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'drop')
+  assert(dropTile, '应有清泉水滴音效')
+  findAll(dropTile, 'dshn-sound-main')[0].props.onClick()
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'drop'), '点击音效卡片应写入 soundId')
+  assert.equal(audioInstances.length, 1, '点击音效应播放一次试听')
+  assert.equal(audioInstances[0].src, '/dsh-notify/sound?id=drop', '试听应请求所选音效')
+  SETTINGS.soundId = 'drop'
+
+  // 试听按钮单独试听另一个音效：创建独立实例，不打断正在播放的实例
+  tree = card.render()
+  const bellTile = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'bell')
+  findAll(bellTile, 'dshn-sound-play')[0].props.onClick()
+  assert.equal(audioInstances.length, 2, '试听应每次创建独立 Audio 实例')
+  assert.equal(audioInstances[1].src, '/dsh-notify/sound?id=bell', '试听按钮应播放对应音效')
+  assert.equal(audioInstances[0].paused, false, '前一个音效实例不应被暂停')
+  assert.equal(audioInstances[1].paused, false, '新音效应处于播放状态')
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'drop'), '试听按钮不应改变已选音效')
+  tree = card.render()
+  assert.equal(findAll(tree, 'dshn-sound-play-on').length, 1, '正在试听的卡片应显示播放状态')
+  audioInstances[1].listeners.ended.forEach((fn) => fn())
+  tree = card.render()
+  assert.equal(findAll(tree, 'dshn-sound-play-on').length, 0, '试听结束后应清除播放状态')
+
+  // 导入自定义音效
+  const fileInput = findAll(tree, 'dshn-sound-file')[0]
+  assert(fileInput, '应有文件选择输入框')
+  const file = { name: '我的铃声.mp3', size: 4096, type: 'audio/mpeg', arrayBuffer: () => Promise.resolve(new ArrayBuffer(4096)) }
+  fileInput.props.onChange({ target: { files: [file], value: '' } })
+  await new Promise((r) => setTimeout(r, 0))
+  await new Promise((r) => setTimeout(r, 0))
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(soundState.imports.length, 1, '应上传一次音频')
+  assert.equal(soundState.imports[0].name, '我的铃声.mp3', '上传应带上文件名')
+  assert.equal(soundState.imports[0].bytes, 4096, '上传应带原始音频内容')
+  assert.equal(soundState.imports[0].contentType, 'application/octet-stream', '上传应以二进制流提交')
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'custom-1'), '导入成功后应设为当前音效')
+  SETTINGS.soundId = 'custom-1'
+  tree = card.render()
+  text = textOf(tree)
+  assert(/我的音效（1）/.test(text), '导入后应显示自定义音效分组')
+  assert(/已导入/.test(text), '导入后应有成功提示')
+  const customTile = findAll(tree, 'dshn-sound-tile-custom')[0]
+  assert(customTile, '应渲染自定义音效卡片')
+
+  // 非法格式：本地拦截，不上传
+  const badFile = { name: 'notes.txt', size: 10, arrayBuffer: () => Promise.resolve(new ArrayBuffer(10)) }
+  findAll(tree, 'dshn-sound-file')[0].props.onChange({ target: { files: [badFile], value: '' } })
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(soundState.imports.length, 1, '不支持的格式不应上传')
+  tree = card.render()
+  assert(/不支持的音频格式/.test(textOf(tree)), '不支持的格式应提示错误')
+
+  // 删除自定义音效
+  findAll(tree, 'dshn-sound-del')[0].props.onClick()
+  tree = card.render()
+  const yes = findAll(tree, 'dshn-sound-confirm-yes')[0]
+  assert(yes, '删除应二次确认')
+  yes.props.onClick()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.deepEqual(soundState.deletes, ['custom-1'], '应请求删除自定义音效')
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'chime'), '删除当前音效后应回退默认音效')
+  SETTINGS.soundId = 'chime'
+  tree = card.render()
+  assert.equal(findAll(tree, 'dshn-sound-tile-custom').length, 0, '删除后不应再显示自定义音效')
+  assert(/已删除/.test(textOf(tree)), '删除后应有提示')
+
+  // 通知使用所选音效：系统通知 payload 带 soundId；前台播放对应音效
+  SETTINGS.soundId = 'soft'
+  setFocus(false)
+  nativeCalls.length = 0
+  listState = Object.assign({}, listState, {
+    ids: listState.ids.concat('ssnd'),
+    byId: Object.assign({}, listState.byId, { ssnd: { id: 'ssnd', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+  })
+  emitList()
+  assert.equal(nativeCalls.length, 1, '后台应请求原生通知')
+  assert.equal(nativeCalls[0].soundId, 'soft', '原生通知 payload 应携带所选音效 id')
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
+  setFocus(true)
+  audioInstances.length = 0
+  listState = Object.assign({}, listState, {
+    ids: listState.ids.concat('ssnd2'),
+    byId: Object.assign({}, listState.byId, { ssnd2: { id: 'ssnd2', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+  })
+  emitList()
+  assert.equal(audioInstances.length, 1, '前台通知应播放一次提示音')
+  assert.equal(audioInstances[0].src, '/dsh-notify/sound?id=soft', '前台通知应播放所选音效')
+  assert.equal(audioInstances[0].paused, false, '前台提示音应处于播放状态')
+  // 连续两条通知：各自独立实例，不会互相打断
+  listState = Object.assign({}, listState, {
+    ids: listState.ids.concat('ssnd3'),
+    byId: Object.assign({}, listState.byId, { ssnd3: { id: 'ssnd3', displayTitle: 'proj', blank: false, running: true, updatedAt: NOW } }),
+  })
+  emitList()
+  assert.equal(audioInstances.length, 2, '连续通知应各自创建 Audio 实例')
+  assert.equal(audioInstances[0].paused, false, '连续通知不应打断上一条音效')
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
+  SETTINGS.soundId = 'chime'
 }
 
 // 9) 服务迟到：apply 执行时 uiSession / jobs 还没注册，之后才到位。

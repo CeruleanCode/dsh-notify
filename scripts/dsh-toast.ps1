@@ -64,9 +64,17 @@ function Show-NativeToast([string]$PayloadPath) {
 
   # Sound: explicit <audio> rather than relying on the platform default for a
   # toast with no audio element. sound=false -> silent toast.
+  # soundFile -> play the selected / imported WAV via a local file URI;
+  # otherwise fall back to the platform notification chime.
   $sound = $true
   if ($null -ne $p.PSObject.Properties['sound']) { $sound = [bool]$p.sound }
-  if ($sound) {
+  $soundFile = ''
+  if ($null -ne $p.PSObject.Properties['soundFile']) { $soundFile = [string]$p.soundFile }
+  if ($sound -and -not [string]::IsNullOrWhiteSpace($soundFile) -and (Test-Path -LiteralPath $soundFile)) {
+    $full = [System.IO.Path]::GetFullPath($soundFile)
+    $audioUri = ([System.Uri]$full).AbsoluteUri
+    $audio = '<audio src="' + (Xml-Escape $audioUri) + '" loop="false"/>'
+  } elseif ($sound) {
     $audio = '<audio src="ms-winsoundevent:Notification.Default" loop="false"/>'
   } else {
     $audio = '<audio silent="true"/>'
