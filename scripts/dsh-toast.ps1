@@ -9,11 +9,14 @@
 #        - Does NOT create any .lnk shortcut (avoids antivirus blocking/deletion)
 #   * Notification only (title + body): NO buttons, NO protocol activation,
 #     NO wscript/VBS, NO click-to-activate. This keeps antivirus software quiet.
-#   * Sound: the toast carries an explicit <audio> element so the notification
-#     chime plays while DSH is in the background too. payload.sound=false makes
-#     the toast silent. Keep every comment in this file ASCII-only: PowerShell
-#     5.1 reads a BOM-less UTF-8 file as ANSI (GBK here), where a Chinese comment
-#     can swallow the newline and corrupt the script.
+#   * Sound: the selected / imported WAV is played with Windows MCI (winmm.dll,
+#     mciSendString) right after the toast is shown. WinRT toast <audio src="file:///...">
+#     is unreliable for unpackaged apps (AUMID only), so we do not rely on it.
+#     payload.sound=false keeps the toast silent. Default Windows chime is used
+#     when sound=true but no playable sound file is supplied / MCI fails.
+#     NOTE: Keep every comment in this file ASCII-only. PowerShell 5.1 reads a
+#     BOM-less UTF-8 file as ANSI (GBK here), where a Chinese comment can
+#     swallow the newline and corrupt the script.
 #
 # Usage:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden \
@@ -49,6 +52,42 @@ function Xml-Escape([string]$Value) {
 }
 
 # ---------------------------------------------------------------------------
+# Sound playback via MCI (winmm.dll). Works for WAV/MP3/WMA/M4A on Windows
+# 10/11 without extra dependencies. Returns $true when playback completed.
+# ---------------------------------------------------------------------------
+$MciSource = @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class DshNotifyMci {
+  [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+  public static extern int mciSendString(string command, StringBuilder returnValue, int returnLength, IntPtr winHandle);
+  public static int Send(string command) {
+    StringBuilder sb = new StringBuilder(256);
+    return mciSendString(command, sb, sb.Capacity, IntPtr.Zero);
+  }
+}
+'@
+
+function Play-MciSound([string]$FilePath) {
+  try {
+    if (-not ('DshNotifyMci' -as [type])) {
+      Add-Type -TypeDefinition $MciSource -Language CSharp
+    }
+    if (-not (Test-Path -LiteralPath $FilePath)) { return $false }
+    $full = [System.IO.Path]::GetFullPath($FilePath)
+    $alias = 'dshntoastsound'
+    [void][DshNotifyMci]::Send("close $alias")
+    if ([DshNotifyMci]::Send('open "' + $full + '" alias ' + $alias) -ne 0) { return $false }
+    $playResult = [DshNotifyMci]::Send("play $alias wait")
+    [void][DshNotifyMci]::Send("close $alias")
+    return ($playResult -eq 0)
+  } catch {
+    return $false
+  }
+}
+
+# ---------------------------------------------------------------------------
 # Show toast (notification only, no actions)
 # ---------------------------------------------------------------------------
 function Show-NativeToast([string]$PayloadPath) {
@@ -62,18 +101,17 @@ function Show-NativeToast([string]$PayloadPath) {
   $tag = [string]$p.tag
   if ([string]::IsNullOrWhiteSpace($tag)) { $tag = 'dsh-notify' }
 
-  # Sound: explicit <audio> rather than relying on the platform default for a
-  # toast with no audio element. sound=false -> silent toast.
-  # soundFile -> play the selected / imported WAV via a local file URI;
-  # otherwise fall back to the platform notification chime.
+  # Sound: when a soundFile is supplied the toast itself is silent and the audio
+  # is played by MCI right after Show() (reliable for unpackaged apps).
+  # Otherwise fall back to the platform notification chime.
   $sound = $true
   if ($null -ne $p.PSObject.Properties['sound']) { $sound = [bool]$p.sound }
   $soundFile = ''
   if ($null -ne $p.PSObject.Properties['soundFile']) { $soundFile = [string]$p.soundFile }
+  $useFileSound = $false
   if ($sound -and -not [string]::IsNullOrWhiteSpace($soundFile) -and (Test-Path -LiteralPath $soundFile)) {
-    $full = [System.IO.Path]::GetFullPath($soundFile)
-    $audioUri = ([System.Uri]$full).AbsoluteUri
-    $audio = '<audio src="' + (Xml-Escape $audioUri) + '" loop="false"/>'
+    $useFileSound = $true
+    $audio = '<audio silent="true"/>'
   } elseif ($sound) {
     $audio = '<audio src="ms-winsoundevent:Notification.Default" loop="false"/>'
   } else {
@@ -91,6 +129,16 @@ function Show-NativeToast([string]$PayloadPath) {
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($Aumid)
   try { $notifier.RemoveGroupAndTagByTag($tag) | Out-Null } catch { }
   $notifier.Show($toast)
+
+  if ($useFileSound) {
+    if (-not (Play-MciSound $soundFile)) {
+      # MCI failed (unsupported codec / locked file): play the default system sound instead.
+      try {
+        [System.Media.SystemSounds]::Asterisk.Play()
+        Start-Sleep -Milliseconds 800
+      } catch { }
+    }
+  }
 }
 
 if ($Show) { Show-NativeToast $Show; exit 0 }

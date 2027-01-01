@@ -4,7 +4,7 @@
 
 **DeepSeek Harness 通用通知插件** — 新会话 / 待审批 / 任务完成 / 任务中断，一个都不错过；可选 QQ 机器人通道（默认关闭）。
 
-![Version](https://img.shields.io/badge/version-0.9.0-4c7ef3?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.9.2-4c7ef3?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20macOS-0078d6?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![Runtime](https://img.shields.io/badge/runtime-DSH%20Web%20GUI-ff6b6b?style=flat-square)
@@ -38,7 +38,7 @@ npm run build
 # 或：pnpm pack --pack-destination dist
 
 # 安装到 DSH profile（新版桌面端是 desktop，旧版 Web 是 web）
-dsh plugin --profile desktop add dist/having5548-dsh-notify-0.9.1.tgz
+dsh plugin --profile desktop add dist/having5548-dsh-notify-0.9.2.tgz
 ```
 
 安装完成后**重启 DSH Web GUI** 生效（重启会中断当前会话，请先保存手头任务）。
@@ -107,7 +107,9 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 
 - **修复「滴一声就没了」**：旧版播放后没有持有 `Audio` 引用，声音可能在播完前被垃圾回收；现在每条通知使用独立 `Audio` 实例，并把正在播放的实例保存在 `window.__dshNotifyAudios` 中直到 `ended`/`error`，同时设置 `preload='auto'`。最多同时保留 6 个实例（超过时停掉最早的），不会因为一条新通知就把前一条截断。
 - **内置 8 个音效**：`chime`（清脆叮咚，默认）、`bell`（明亮铃音）、`glass`（玻璃风铃）、`marimba`（木琴轻敲）、`bubble`（气泡轻弹）、`drop`（清泉水滴）、`rise`（上行三音）、`soft`（柔和提示），全部为 `tools/generate-audio.mjs` 合成、无版权，随包放在 `assets/sounds/`。
-- **试听**：设置页每个音效旁有「试听」按钮，立即播放完整音效；正在试听的音效再点可停止，切换另一项会自动停掉上一项。
+- **单击即切换**：在音效卡片上**单击任意位置**即可选中并试听该音效（选中态高亮描边 + 勾选标记 + 顶部「当前」音效胶囊）；卡片上的**试听按钮只试听、不切换**当前音效；支持键盘 Enter / Space 切换。双击时不会误选拖蓝整页文字
+- **卡片式选择区**：内置音效与自定义音效统一为双列卡片网格（图标色块 + 音效名称与描述 + 独立圆形试听按钮），选中态带柔和光晕；自定义音效可在卡片上删除（点击删除不会触发切换）
+- **完整播放不截断**：每条通知使用独立 `Audio` 实例，并把正在播放的实例保存在 `window.__dshNotifyAudios` 中直到 `ended`/`error`；最多同时保留 6 个实例（超过时停掉最早的），不会因为一条新通知就把前一条截断
 - **导入自定义音效**：在音效列表下方点「导入音效」，可选 `MP3 / OGG (oga, opus) / WAV / AAC / M4A / FLAC / WMA / AIFF (aif, aifc)`（点击选择文件或把文件拖进虚线区域），单个文件上限 15 MB，最多保留 50 个自定义音效。
 - **格式与存储**：
   - WAV 原样保存并校验文件头；AIFF 有 ffmpeg 时用 ffmpeg 转 WAV，没有 ffmpeg 时用内置纯 JS 解码（未压缩 PCM）转 WAV
@@ -135,14 +137,14 @@ QQ 机器人通道**默认关闭**，开启后每条通知都会同时推送到 
 
 ## 🖥️ 系统原生通知说明
 
-> 前台（页面内通知）使用 `/dsh-notify/sound?id=<音效ID>` 播放当前选中的内置或自定义音效。后台（系统原生通知）会尽量沿用同一音效：Windows Toast 在 `<audio src>` 里写入选中音效的本地文件 URI（`file:///...wav`），macOS 先用 `afplay` 播放该文件，再发一条不带声音的通知。如果当前 Windows 版本不接受本地文件音效，后台可能听不到该音效（前台不受影响）。与关闭提示音时类似，前台和后台不会重复发声。
+> 前台（页面内通知）使用 `/dsh-notify/sound?id=<音效ID>` 播放当前选中的内置或自定义音效。后台（系统原生通知）沿用同一音效：Windows 由 toast 脚本通过系统 MCI 播放选中音效的本地 WAV 文件（内置音效与已转为 WAV 的自定义音效都能播；纯浏览器端导入的 MP3/OGG 等若未转码为 WAV，则回退为系统提示音），macOS 先用 `afplay` 播放该文件，再发一条不带声音的通知。提示音不会重复：只有前台页面发声时后台不再发声，反之亦然；若系统通知未能送达，后台会退回页面内发声。
 
 ### Windows 10 / 11
 
 - 纯 **PowerShell 5.1** + .NET Framework 内置 WinRT API（`Windows.UI.Notifications`）
 - **只写 HKCU 注册表**（AUMID），**不创建 .lnk**、**不注册自定义协议**、**不调用 wscript / VBS**，不会被 360 / 火绒等安全软件拦截，也无需管理员权限
 - 通知仅含标题 + 正文，点击不会跳转、不会审批、不会带回前台
-- **提示音**由 toast 里显式的 `<audio src="ms-winsoundevent:Notification.Default">` 负责，后台也能听到；关闭「提示音」时写 `<audio silent="true">`
+- **提示音**：由 PowerShell 调用系统 MCI 播放选中的音效文件（WAV），完整播完；关闭「提示音」时静音
 
 ### macOS
 
@@ -161,8 +163,8 @@ flowchart LR
     L[ctx.sessions.list] -->|新会话| B
     B -->|焦点在内| C[应用内 Toast + 页面内提示音]
     B -->|焦点在外| D[POST /dsh-notify/native]
-    D -->|Windows| E[dsh-toast.ps1 弹原生 Toast + 系统提示音]
-    D -->|macOS| F[osascript 弹原生通知 + 系统提示音]
+    D -->|Windows| E[dsh-toast.ps1 弹原生 Toast + MCI 播放当前提示音]
+    D -->|macOS| F[osascript 弹原生通知 + afplay/系统提示音]
     B -->|QQ 通道开启| Q[POST /dsh-notify/qq]
     A -->|QQ 通道开启<br/>turn/end 由服务端直推| Q
     Q -->|token 缓存 + OpenAPI| G[QQ 机器人 · 群聊 / 私聊 / 频道]
@@ -171,9 +173,10 @@ flowchart LR
 要点：
 
 - 服务端按运行平台自动选择通知通道：`win32` → PowerShell WinRT Toast；`darwin` → osascript；其他平台跳过
-- **提示音前台后台都响，但每条通知只响一次**：焦点在内时由页面内的 `<audio>` 发声；焦点在外时页面不再发声，改由系统通知发声（Windows 的 toast 里写显式 `<audio>`，macOS 用 `sound name "default"`）。之所以不两边都响，是为了避免同一条通知响两次
+- **提示音前台后台都响，但每条通知只响一次**：焦点在内时由页面内的 `<audio>` 发声；焦点在外时页面不再发声，改由系统通知发声（Windows 用 MCI 播放当前选中的音效文件，macOS 用 `afplay` / `sound name "default"`）。之所以不两边都响，是为了避免同一条通知响两次
   - 浏览器会限流后台标签页的播放，所以后台不适合依赖页面内发声——这正是把声音交给系统通知的原因
   - 若「系统通知」通道被关掉，后台退回页面内发声（尽力而为，可能被浏览器限流）
+  - **提示音独立于应用内通知**：只开「提示音」关掉「应用内通知」时，通知到达仍会响铃；系统通知返回失败（如平台不支持）时也会退回页面放音
 - 服务端 SSE 只推 `turn/end`；**待审批 / 待回答 / 计划审阅由客户端直接从 `ctx.uiSession.sessionStatus` 读取**——那是官方审批面板与侧边栏角标用的同一个事实源，服务端再广播一份只会造成一次审批弹两条通知
 - **任务完成通知不再按焦点丢弃**：旧版 `handleTurnEnd` 里有一条 `if (focused && currentSessionId() === sessionId) return`，导致你正看着的会话结束时什么都不弹。0.8.0 已移除该守卫，子代理过滤保留
 - **QQ 通道与本地通道并行**：开启后 `notify()` 除了应用内 / 系统通知，还会推一份到 QQ；本地通道全部关闭时 QQ 仍会推送，且不再额外播放本地提示音

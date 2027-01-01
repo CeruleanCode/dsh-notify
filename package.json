@@ -1,6 +1,6 @@
 {
   "name": "@having5548/dsh-notify",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "DeepSeek Harness 通用通知插件：新会话 / 待审批 / 任务完成 / 任务中断时，在 GUI 内显示 Telegram 风格应用内通知；前台后台都会响提示音（可选用内置音效或导入自定义音频，支持试听）；可选 QQ 机器人通知通道（默认关闭），仅通知、不回调。",
   "keywords": [
     "dsh",

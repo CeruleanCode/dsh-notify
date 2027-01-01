@@ -35,6 +35,16 @@ const ReactDOM = {
   render(el) { if (el && el.props && el.props.store) captured.store = el.props.store },
   unmountComponentAtNode() {},
 }
+// DSH 0.3.x（React 19）里 createRoot 只在 react-dom/client 上，react-dom 只有 createPortal 等
+const ReactDOMClient = {
+  createRoot(el) {
+    return {
+      render(node) { if (node && node.props && node.props.store) captured.store = node.props.store },
+      unmount() { if (captured.store) captured.store = null },
+    }
+  },
+}
+const ReactDOM19Only = { createPortal: () => null, flushSync: (fn) => fn() } // 无 createRoot / render
 
 // ---------- 浏览器桩 ----------
 const ls = new Map()
@@ -85,6 +95,7 @@ globalThis.localStorage = {
 const audioPlays = { count: 0 }
 const audioInstances = []
 const nativeCalls = []
+const nativeResponseState = { body: { ok: true } }
 const qqCalls = []
 const bindCalls = []
 let bindStatusResponse = { ok: true, state: { bindId: 'bind-1', kind: 'group', status: 'success', verifyCode: '', openid: '', message: '', elapsedSec: 1 } }
@@ -171,6 +182,8 @@ globalThis.fetch = (url, init) => {
     let payload = null
     try { payload = JSON.parse(init && init.body ? init.body : '{}') } catch (e) { payload = null }
     nativeCalls.push(payload)
+    const body = nativeResponseState.body
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(body) })
   }
   if (String(url).includes('/dsh-notify/qq/bind')) {
     let payload = {}
@@ -201,6 +214,7 @@ new Function('window', 'document', 'localStorage', 'Audio', 'EventSource', 'fetc
 const mod = captured.factory((name) => {
   if (name === 'react') return React
   if (name === 'react-dom') return ReactDOM
+  if (name === 'react-dom/client') return ReactDOMClient
   throw new Error('unexpected require: ' + name)
 })
 
@@ -492,6 +506,28 @@ function textOf(node) {
 }
 function byText(root, className, re) {
   return findAll(root, className).find((n) => re.test(textOf(n)))
+}
+// 模拟浏览器事件冒泡：从 target 一路向上调用 onClick，直到 stopPropagation 或到根
+function clickBubble(root, target, ev = {}) {
+  const path = []
+  ;(function find(node, trail) {
+    if (!node || typeof node !== 'object') return false
+    const next = trail.concat([node])
+    if (node === target) { path.push(...next); return true }
+    const kids = node.props && node.props.children
+    if (kids === undefined) return false
+    const arr = Array.isArray(kids) ? kids : [kids]
+    for (const k of arr) { if (find(k, next)) return true }
+    return false
+  })(root, [])
+  assert(path.length > 0, '目标节点应在渲染树内')
+  const event = Object.assign({ __stopped: false, stopPropagation() { this.__stopped = true } }, ev)
+  for (let i = path.length - 1; i >= 0; i--) {
+    const fn = path[i].props && path[i].props.onClick
+    if (typeof fn === 'function') fn(event)
+    if (event.__stopped) break
+  }
+  return event
 }
 
 const qCalls = []
@@ -933,21 +969,47 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
   // 选择音效卡片并试听
   const dropTile = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'drop')
   assert(dropTile, '应有清泉水滴音效')
-  findAll(dropTile, 'dshn-sound-main')[0].props.onClick()
+  assert.equal(dropTile.props.role, 'radio', '音效卡片应为可键盘访问的 radio')
+  assert.equal(dropTile.props.tabIndex, 0, '音效卡片应可 Tab 聚焦')
+  // 防框选：mousedown 必须 preventDefault，卡片有 user-select:none
+  let prevented = false
+  dropTile.props.onMouseDown({ preventDefault() { prevented = true } })
+  assert(prevented, '按下卡片应阻止默认文字选择行为（防双击框选）')
+  // 点卡片文字区域（冒泡到卡片）一次单击即可切换并试听
+  const dropName = findAll(dropTile, 'dshn-sound-name')[0]
+  clickBubble(tree, dropName)
   assert(configSets.some(([k, v]) => k === 'soundId' && v === 'drop'), '点击音效卡片应写入 soundId')
   assert.equal(audioInstances.length, 1, '点击音效应播放一次试听')
   assert.equal(audioInstances[0].src, '/dsh-notify/sound?id=drop', '试听应请求所选音效')
   SETTINGS.soundId = 'drop'
 
-  // 试听按钮单独试听另一个音效：创建独立实例，不打断正在播放的实例
+  // 再验证：点卡片空白 / 图标（不点播放按钮）同样一次单击切换
+  tree = card.render()
+  const riseTile = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'rise')
+  configSets.length = 0
+  clickBubble(tree, findAll(riseTile, 'dshn-sound-dot')[0])
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'rise'), '点卡片图标一次单击也应切换音效')
+  // 键盘 Enter / 空格切换
+  configSets.length = 0
+  riseTile.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'rise'), '键盘 Enter 应切换音效')
+  configSets.length = 0
+
+  // 试听按钮单独试听另一个音效：不切换已选音效、不打断正在播放的实例
+  audioInstances.length = 0
+  tree = card.render()
+  const dropTile2 = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'drop')
+  clickBubble(tree, findAll(dropTile2, 'dshn-sound-name')[0])
+  SETTINGS.soundId = 'drop'
+  configSets.length = 0
   tree = card.render()
   const bellTile = findAll(tree, 'dshn-sound-tile').find((t) => t.props['data-sound-id'] === 'bell')
-  findAll(bellTile, 'dshn-sound-play')[0].props.onClick()
-  assert.equal(audioInstances.length, 2, '试听应每次创建独立 Audio 实例')
+  clickBubble(tree, findAll(bellTile, 'dshn-sound-play')[0])
+  assert.equal(audioInstances.length, 2, '试听按钮应通过事件冒泡触发一次试听（且不被卡片重复触发）')
   assert.equal(audioInstances[1].src, '/dsh-notify/sound?id=bell', '试听按钮应播放对应音效')
   assert.equal(audioInstances[0].paused, false, '前一个音效实例不应被暂停')
   assert.equal(audioInstances[1].paused, false, '新音效应处于播放状态')
-  assert(configSets.some(([k, v]) => k === 'soundId' && v === 'drop'), '试听按钮不应改变已选音效')
+  assert(!configSets.some(([k]) => k === 'soundId'), '试听按钮不应改变已选音效')
   tree = card.render()
   assert.equal(findAll(tree, 'dshn-sound-play-on').length, 1, '正在试听的卡片应显示播放状态')
   audioInstances[1].listeners.ended.forEach((fn) => fn())
@@ -985,11 +1047,15 @@ snapshot().slice().forEach((t) => toastStore.remove(t.id))
   assert(/不支持的音频格式/.test(textOf(tree)), '不支持的格式应提示错误')
 
   // 删除自定义音效
-  findAll(tree, 'dshn-sound-del')[0].props.onClick()
+  const delBtn = findAll(tree, 'dshn-sound-del')[0]
+  const customTileNode = customTile
+  configSets.length = 0
+  clickBubble(tree, delBtn)
   tree = card.render()
   const yes = findAll(tree, 'dshn-sound-confirm-yes')[0]
   assert(yes, '删除应二次确认')
-  yes.props.onClick()
+  clickBubble(tree, yes)
+  assert(!configSets.some(([k, v]) => k === 'soundId' && v === (customTileNode.props['data-sound-id'])), '点删除按钮不应先切换到被删音效')
   await new Promise((r) => setTimeout(r, 0))
   assert.deepEqual(soundState.deletes, ['custom-1'], '应请求删除自定义音效')
   assert(configSets.some(([k, v]) => k === 'soundId' && v === 'chime'), '删除当前音效后应回退默认音效')
@@ -1117,6 +1183,138 @@ assert(captured.sectionOpts, '设置分区仍应注册')
   assert.equal(appended.length, 0, "已有样式标签时不应重复插入新的 style 标签")
   assert(oldTag.textContent.includes(".dshn-sound-tile"), "热重载后旧 style 标签应被写入新版音效样式")
   assert(oldTag.textContent.includes(".dshn-sound-file{display:none}"), "样式表应隐藏文件选择框")
+}
+
+// 10) DSH 0.3.x React 19 真实形态：require('react-dom') 没有 createRoot/render，
+// createRoot 只在 require('react-dom/client') 上。0.9.1 因此 mounted=false，
+// 应用内通知完全不弹、任务完成不响铃、测试按钮无反应。
+{
+  let store10 = null
+  let mounted10 = 0
+  const ReactDOMClient10 = {
+    createRoot() {
+      mounted10++
+      return {
+        render(el) { store10 = el.props.store },
+        unmount() {},
+      }
+    },
+  }
+  const doc10 = {
+    hasFocus: () => true, visibilityState: 'visible',
+    head: { appendChild() {} }, body: { appendChild() {}, removeChild() {} },
+    createElement: () => ({ setAttribute() {}, appendChild() {}, style: {} }),
+    querySelector: () => null, addEventListener() {}, removeEventListener() {},
+  }
+  const win10 = { __ModuleLoader__: { load(spec) { win10.__factory = spec.factory } }, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }
+  const esList10 = []
+  function ES10(url) { this.url = url; esList10.push(this) }
+  ES10.prototype.close = function () {}
+  const audio10 = []
+  function Audio10(src) { this.src = src; this.paused = true; audio10.push(this) }
+  Audio10.prototype.play = function () { this.paused = false; return Promise.resolve() }
+  Audio10.prototype.pause = function () { this.paused = true }
+  Audio10.prototype.addEventListener = function () {}
+  const ls10 = new Map()
+  new Function('window', 'document', 'localStorage', 'Audio', 'EventSource', 'fetch', source)(
+    win10, doc10, { getItem: (k) => (ls10.has(k) ? ls10.get(k) : null), setItem(k, v) { ls10.set(k, String(v)) }, removeItem(k) { ls10.delete(k) } }, Audio10, ES10, () => Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }))
+  const mod10 = win10.__factory((name) => {
+    if (name === 'react') return React
+    if (name === 'react-dom') return ReactDOM19Only
+    if (name === 'react-dom/client') return ReactDOMClient10
+    throw new Error('unexpected require: ' + name)
+  })
+  mod10.apply(makeCtx())
+  assert(mounted10 > 0, 'React 19（createRoot 在 react-dom/client）下应完成挂载')
+  assert(store10, 'React 19 下 toast store 应存在')
+  assert(store10.getSnapshot().length === 0, '基线不应补通知')
+  esList10[0].onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '会话A', reason: 'completed', time: Date.now() }) })
+  assert(store10.getSnapshot().some((t) => /任务完成/.test(t.body || '')), 'React 19 下前台 turn/end 应弹出应用内卡片')
+  assert(audio10.some((a) => a.src === '/dsh-notify/sound?id=' + (SETTINGS.soundId || 'chime') && a.paused === false), 'React 19 下前台 turn/end 应播放所选音效')
+  // 同一个 turn-end 在多个标签页重复收到（同 sessionId + time + reason）只弹/响一次
+  const audioCountAfterFirst = audio10.length
+  const fixedT = Date.now() + 100
+  esList10[0].onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '会话A', reason: 'completed', time: fixedT }) })
+  esList10[0].onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '会话A', reason: 'completed', time: fixedT }) })
+  assert.equal(audio10.length, audioCountAfterFirst + 1, '同一轮结束重复广播不应重复响铃')
+}
+
+// 11) DSH 0.3.x 顶层服务 'uiSession.sessionStatus'：
+// uiSession 实例上没有 .sessionStatus 属性，且 jobs 服务缺席，也不应拖死待审批通知。
+{
+  const subs11 = new Set()
+  const statusMap11 = new Map()
+  const statusSource11 = {
+    getSnapshot: () => statusMap11,
+    subscribe: (fn) => { subs11.add(fn); return () => subs11.delete(fn) },
+  }
+  const uiSessionNoProp = { adapter: { current: { getSnapshot: () => undefined, subscribe: () => () => {} } } }
+  mod.apply({
+    effect(fn) { const d = fn(); return () => { if (typeof d === 'function') d() } },
+    slots: slotsStub(),
+    locale: { register() {}, bind: () => (k) => k },
+    get(name) {
+      if (name === 'sessions') return sessions
+      if (name === 'slots') return slotsStub()
+      if (name === 'uiSession') return uiSessionNoProp
+      if (name === 'uiSession.sessionStatus') return statusSource11
+      // jobs 故意不提供
+      if (name === 'jobs') return undefined
+      if (name === 'configForms') return configForms
+      return undefined
+    },
+    on() { return () => {} },
+  })
+  assert.equal(subs11.size, 1, '应直接通过顶层服务名 uiSession.sessionStatus 挂上订阅（无需 jobs 就绪）')
+  const s11 = captured.store
+  SETTINGS.sound = false
+  statusMap11.set('s2', {
+    running: true, completionUnread: false,
+    pendingInteraction: { sessionId: 's2', key: 'approval:03x', kind: 'approval', toolName: 'pwsh', reason: '0.3.x 顶层服务', answers: [], answer() { return Promise.resolve() } },
+  })
+  subs11.forEach((fn) => fn())
+  assert(s11.getSnapshot().some((t) => t.toastKey === 'pending:approval:03x'), 'jobs 缺席时待审批通知仍应弹出')
+  s11.getSnapshot().slice().forEach((t) => s11.remove(t.id))
+}
+
+// 12) 提示音独立于应用内/系统卡片开关 + 原生通知下发失败时回退页面放音
+{
+  const saved = { inApp: SETTINGS.inApp, native: SETTINGS.native, sound: SETTINGS.sound, taskComplete: SETTINGS.taskComplete }
+  SETTINGS.inApp = false
+  SETTINGS.native = false
+  SETTINGS.sound = true
+  SETTINGS.taskComplete = true
+  setFocus(true)
+  audioInstances.length = 0
+  nativeCalls.length = 0
+  es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '纯声音', reason: 'completed', time: Date.now() + 5000 }) })
+  assert.equal(nativeCalls.length, 0, '系统通知关闭时不请求原生通知')
+  assert.equal(audioInstances.length, 1, '即使关闭应用内卡片与系统通知，只要提示音开着就应响铃')
+
+  // 后台：原生通道返回 { ok:false, unsupported:true } 时回退页面放音
+  SETTINGS.inApp = true
+  SETTINGS.native = true
+  nativeResponseState.body = { ok: false, unsupported: true }
+  audioInstances.length = 0
+  nativeCalls.length = 0
+  setFocus(false)
+  es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '后台回退', reason: 'completed', time: Date.now() + 6000 }) })
+  assert.equal(nativeCalls.length, 1, '后台应请求系统通知')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(audioInstances.length, 1, '系统通知不可用时（ok:false）应回退页面播放所选音效')
+
+  // 后台：原生通道正常（ok:true）时不重复播放
+  nativeResponseState.body = { ok: true }
+  audioInstances.length = 0
+  setFocus(false)
+  es.onmessage({ data: JSON.stringify({ kind: 'turn-end', sessionId: 's1', title: '后台正常', reason: 'completed', time: Date.now() + 7000 }) })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(audioInstances.length, 0, '系统通知已下发（ok:true）时页面不应重复放音')
+
+  nativeResponseState.body = { ok: true }
+  setFocus(true)
+  Object.assign(SETTINGS, saved)
+  snapshot().slice().forEach((t) => toastStore.remove(t.id))
 }
 
 console.log('OK: 客户端接线全部通过（sessionStatus / jobs 订阅有界 / configForms / 子代理过滤 / 前台后台提示音 / 查看跳转 / 优雅降级）')
